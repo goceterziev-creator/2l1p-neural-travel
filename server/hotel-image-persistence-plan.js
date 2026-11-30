@@ -119,14 +119,24 @@ function imageSearchCandidates(results, limit, secret = "") {
   }).slice(0, limit);
 }
 
+function archiveHotelOptions(hotel, payload) {
+  const key = value => String(value || "").normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ");
+  const name = key(hotel?.name);
+  const address = key(hotel?.address);
+  if (!name) return [];
+  return (payload?.offerHotelOptions || []).filter(option =>
+    (option.propertyRate || option.checkoutSourceId) && key(option.name) === name &&
+    (!address || !key(option.address) || key(option.address) === address));
+}
+
 function archivedImageCandidates(hotel, payload) {
   if (!hotel || payload?.intakeId !== hotel.smartImportIntakeId || !Array.isArray(payload.offerHotelOptions)) return [];
   const ids = new Set([hotel.importedPrice?.propertySourceId, hotel.importedPrice?.sourceId,
     ...(hotel.classificationProvenance?.sourceIds || [])].filter(Boolean));
-  const options = payload.offerHotelOptions.filter(option =>
-    ids.has(option.propertyRate?.sourceId || option.checkoutSourceId) &&
+  const matches = archiveHotelOptions(hotel, payload).filter(option =>
     imagePropertyIdentity(hotel, "bound") === imagePropertyIdentity(option, "bound") &&
     hotel.room === option.room && (hotel.ratePlan || "") === (option.ratePlan || ""));
+  const options = ids.size ? matches.filter(option => ids.has(option.propertyRate?.sourceId || option.checkoutSourceId)) : matches;
   if (options.length !== 1) return [];
   return (options[0].imageCandidates || []).map(candidate => {
     const imageHash = candidate.imageUrl && crypto.createHash("sha256").update(candidate.imageUrl).digest("hex");
@@ -205,4 +215,4 @@ function projectPersistedHotelImages(input, offer, { canonicalOnly = false } = {
   return copy;
 }
 
-module.exports = { prepareHotelIdentityPlan, applyHotelIdentityPlan, hotelImageOfferVersion: version, prepareHotelImagePlan, applyHotelImagePlan, projectPersistedHotelImages, imagePropertyIdentity, imageSearchCandidates, archivedImageCandidates, bindReviewedImageCandidates };
+module.exports = { prepareHotelIdentityPlan, applyHotelIdentityPlan, hotelImageOfferVersion: version, prepareHotelImagePlan, applyHotelImagePlan, projectPersistedHotelImages, imagePropertyIdentity, imageSearchCandidates, archiveHotelOptions, archivedImageCandidates, bindReviewedImageCandidates };

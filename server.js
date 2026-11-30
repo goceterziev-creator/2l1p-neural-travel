@@ -9381,11 +9381,23 @@ function isSmartImportHotel(hotel) {
     hotel?.importedPrice?.propertySourceId || hotel?.propertySourceIds?.length);
 }
 
-function preserveReviewedHotelImages(offer, previous) {
+function imageAuthorityArchive(db, req, intakeId) {
+  const intake = db.smartImportPriceEvidenceV1?.[intakeId];
+  return intake?.agencyId === getCurrentAgencyId(req) && intake ? readVerifiedSmartImportArchive(intakeId, intake)?.payload : null;
+}
+
+function preserveReviewedHotelImages(offer, previous, db, req) {
+  const intakeId = offer.smartImportIntakeId || previous?.smartImportIntakeId;
+  const archive = intakeId ? imageAuthorityArchive(db, req, intakeId) : null;
   for (const hotel of offer.hotels) {
     const old = safeArray(previous?.hotels).find(item => hotel.id && item.id === hotel.id) ||
       safeArray(previous?.hotels).find(item => isSmartImportHotel(item) && item.name === hotel.name && item.address === hotel.address);
-    if (!isSmartImportHotel(hotel) && !isSmartImportHotel(old)) continue;
+    const belongs = hotelPersistence.archiveHotelOptions(hotel, archive).length > 0;
+    if (!belongs && !isSmartImportHotel(hotel) && !isSmartImportHotel(old)) continue;
+    if (belongs) {
+      hotel.smartImportIntakeId = intakeId;
+      hotel.id = old?.id || hotel.id || crypto.randomUUID();
+    }
     const sameSource = isSmartImportHotel(old) &&
       old.smartImportIntakeId === hotel.smartImportIntakeId &&
       old.importedPrice?.propertySourceId === hotel.importedPrice?.propertySourceId &&
@@ -9404,7 +9416,7 @@ app.post("/api/offers", requireCapability("offers.create"), async (req, res) => 
       assertFlightDataConsistency(req.body);
       const offerBody = bindAppliedSmartImportIntake(req.body, db, req);
       const offer = bindHotelClassificationCorrections(
-        preserveReviewedHotelImages(normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req))), null, req
+        preserveReviewedHotelImages(normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req)), null, db, req), null, req
       );
       assertClientStatusSafety(offer);
       offer.agencyId = getCurrentAgencyId(req);
@@ -9454,7 +9466,7 @@ app.put("/api/offers/:id", requireCapability("offers.update"), async (req, res) 
       assertFlightDataConsistency(req.body);
       const offerBody = bindAppliedSmartImportIntake(req.body, db, req, previous);
       const normalized = bindHotelClassificationCorrections(
-        preserveReviewedHotelImages(normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req, previous)), previous), previous, req
+        preserveReviewedHotelImages(normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req, previous)), previous, db, req), previous, req
       );
       const previousWarnings = uniqueWarnings(previous.validationWarnings).join("\n");
       const nextWarnings = uniqueWarnings(normalized.validationWarnings).join("\n");
@@ -9541,11 +9553,9 @@ function persistenceReplay(db, req, offer, operation, fingerprint) {
 }
 function archivedHotelImageCandidates(db, req, offer, hotelId) {
   const hotel = safeArray(offer.hotels).find(item => item.id === hotelId);
-  const intakeId = hotel?.smartImportIntakeId || hotel?.importedPrice?.intakeId;
-  const intake = db.smartImportPriceEvidenceV1?.[intakeId];
-  if (!intake || intake.agencyId !== getCurrentAgencyId(req)) return [];
-  const archive = readVerifiedSmartImportArchive(intakeId, intake);
-  return hotelPersistence.archivedImageCandidates({ ...hotel, smartImportIntakeId: intakeId }, archive?.payload).map(candidate => {
+  const intakeId = hotel?.smartImportIntakeId || hotel?.importedPrice?.intakeId || offer.smartImportIntakeId;
+  const archive = intakeId ? imageAuthorityArchive(db, req, intakeId) : null;
+  return hotelPersistence.archivedImageCandidates({ ...hotel, smartImportIntakeId: intakeId }, archive).map(candidate => {
     if (candidate.status !== "VERIFIED") return candidate;
     const filename = smartImportArchiveDigest(candidate.imageUrl) + ".jpg";
     const available = fs.existsSync(hotelImageFile(filename));
@@ -9587,14 +9597,20 @@ for (const operation of ["identity", "images"]) {
       if (response) return res.json(response);
       const args = { ...req.body, offer: snapshot };
       const hotel = safeArray(snapshot.hotels).find(item => item.id === args.hotelId);
-      if (operation === "images" && (isSmartImportHotel(hotel) ||
+      const archive = operation === "images" && snapshot.smartImportIntakeId
+        ? imageAuthorityArchive(readDb(), req, snapshot.smartImportIntakeId) : null;
+      if (operation === "images" && snapshot.smartImportIntakeId && !archive) {
+        throw routeError("Verified image authority archive required", 422);
+      }
+      const imported = isSmartImportHotel(hotel) || hotelPersistence.archiveHotelOptions(hotel, archive).length > 0;
+      if (operation === "images" && (imported ||
           (Array.isArray(args.candidates) && args.candidates.some(item => item?.candidateId)))) {
         if (!Array.isArray(args.candidates)) throw routeError("Archived photo candidate required", 422);
         const archived = archivedHotelImageCandidates(readDb(), req, snapshot, args.hotelId);
         args.candidates = hotelPersistence.bindReviewedImageCandidates(args.candidates, archived, args.hotelId);
       }
       const plan = operation === "identity" ? hotelPersistence.prepareHotelIdentityPlan(args)
-        : await hotelPersistence.prepareHotelImagePlan(args, { uniqueImages: uniqueHotelImages, validateImage: url => resolveGt63HotelPrintImage(url, isSmartImportHotel(hotel)) });
+        : await hotelPersistence.prepareHotelImagePlan(args, { uniqueImages: uniqueHotelImages, validateImage: url => resolveGt63HotelPrintImage(url, imported) });
       await mutateDb(db => {
         const current = persistenceOffer(db, req);
         if (persistenceReplay(db, req, current, operation, fingerprint)) {

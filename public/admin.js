@@ -4608,7 +4608,7 @@ function renderHotelCards() {
         onchange="hotels[${i}].images=uniqueHotelImages(splitLines(this.value));renderHotelCards();updateAutoPrice();"
       >${escapeHtml(Array.isArray(h.images) ? h.images.join("\n") : "")}</textarea>
 
-      ${h.smartImportIntakeId ? (h.images || []).map(url => `<div><img src="${escapeHtml(url)}" alt="Потвърдена снимка" width="96" loading="lazy"
+      ${h.smartImportIntakeId ? (h.images || []).map(url => `<div><img src="${escapeHtml(url)}" alt="Потвърдена снимка" width="96"
         onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span hidden>Потвърдената снимка е недостъпна</span></div>`).join("") : ""}
       <button
         type="button"

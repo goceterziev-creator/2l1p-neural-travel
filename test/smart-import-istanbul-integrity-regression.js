@@ -652,6 +652,59 @@ async function run() {
         assert.equal(mockGallerySearches.length, 5);
         assert(options.every(hotel => hotel.imageCandidates.length && !hotel.images?.length));
         console.log("PASS missing key, quota 429, timeout isolation and one search for multiple checkout rooms");
+        const form = new FormData();
+        form.append("image", new Blob(["hotel-checkout-replay.jpg"], { type: "image/jpeg" }), "hotel-checkout-replay.jpg");
+        const intakeResponse = await fetch(base + "/api/smart-import", { method: "POST", headers: { cookie }, body: form });
+        assert.equal(intakeResponse.status, 200);
+        const intake = await intakeResponse.json();
+        const observed = intake.offerHotelOptions.find(option => option.checkoutSourceId);
+        assert(observed?.imageCandidates?.some(photo => photo.status === "CANDIDATE"));
+        const payload = { destination: "Bucharest", currency: "EUR", smartImportIntakeId: intake.intakeId,
+          flights: [{ price: 1333, importedFlightPrice: { kind: "operator" }, importSelection: { intakeId: intake.intakeId } }],
+          hotels: [{ id: "checkout-test", name: observed.name, address: observed.address, room: observed.room,
+            ratePlan: observed.ratePlan, price: 200 }, { name: "Independent Manual", images: [mockGalleryHost + "/manual.jpg"] }] };
+        const write = (url, method, body, auth = cookie) => fetch(base + url, { method,
+          headers: { cookie: auth, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const offers = "/api/offers";
+        const outside = mockGalleryHost + "/outside.jpg";
+        let result = await write(offers, "POST", { ...payload, hotels: [{ ...payload.hotels[0], images: [outside] }, payload.hotels[1]] });
+        assert.equal(result.status, 422);
+        assert.match((await result.json()).error, /Archived photo candidate required/);
+        result = await write(offers, "POST", payload);
+        assert.equal(result.status, 200);
+        const { offer: checkoutOffer } = await result.json();
+        assert.equal(checkoutOffer.hotels[0].smartImportIntakeId, intake.intakeId);
+        assert.deepEqual(checkoutOffer.hotels[1].images, payload.hotels[1].images);
+        const checkoutPath = offers + "/" + checkoutOffer.id;
+        let current = await (await fetch(base + checkoutPath, { headers: { cookie } })).json();
+        const target = current.offer.hotels[0];
+        result = await write(checkoutPath, "PUT", { ...current.offer, expectedVersion: current.offerVersion,
+          hotels: [{ ...payload.hotels[0], id: "altered-id", images: [outside] }, current.offer.hotels[1]] });
+        assert.equal(result.status, 422);
+        const candidatePath = checkoutPath + "/hotel-persistence";
+        const getPhotos = () => fetch(base + candidatePath + "/" + target.id + "/candidates", { headers: { cookie } });
+        const { candidates: choices } = await (await getPhotos()).json();
+        const photo = choices.find(item => item.status === "CANDIDATE");
+        assert(photo);
+        const select = (candidate, auth = cookie) => write(candidatePath + "/images", "POST",
+          { offerId: checkoutOffer.id, hotelId: target.id, expectedVersion: current.offerVersion,
+            operationId: crypto.randomUUID(), confirmedHotelIdentity: true, candidates: [candidate] }, auth);
+        assert.equal((await select({ hotelId: target.id, url: outside, source: "hotel-lookup" })).status, 422);
+        assert.equal((await select({ hotelId: "altered-id", candidateId: photo.id, subject: "room" })).status, 422);
+        assert.equal((await select({ hotelId: target.id, candidateId: photo.id, subject: "room" },
+          "aya_session=" + sessionFor("QA2"))).status, 403);
+        assert.equal((await select({ hotelId: target.id, candidateId: photo.id, subject: "room" })).status, 200);
+        current = await (await fetch(base + checkoutPath, { headers: { cookie } })).json();
+        const gallery = current.offer.hotels[0].images;
+        assert.equal(gallery.length, 1);
+        result = await write(checkoutPath, "PUT", { ...current.offer, expectedVersion: current.offerVersion,
+          hotels: [{ ...payload.hotels[0], id: "altered-id", price: 225 }, current.offer.hotels[1]] });
+        assert.equal(result.status, 200);
+        const changed = (await result.json()).offer;
+        assert.equal(changed.hotels[0].price, 225);
+        assert.deepEqual(changed.hotels[0].images, gallery);
+        assert.deepEqual(changed.hotels[1].images, payload.hotels[1].images);
+        console.log("PASS checkout archive authority on POST/PUT and photo endpoint, altered IDs, mixed hotels, agency and price retention");
         const { id, photos, hotelId } = imageOffer;
         fs.rmSync(path.join(temp, "HOTEL_PRINT_IMAGES"), { recursive: true, force: true });
         assert.equal((await fetch(photos[0])).status, 200);
@@ -675,7 +728,7 @@ async function run() {
         assert.equal((await fetch(photos[0])).status, 404);
         const candidates = await (await fetch(detail + "/hotel-persistence/" + hotelId + "/candidates", { headers: { cookie } })).json();
         assert(candidates.candidates.some(candidate => candidate.status === "VERIFIED" && candidate.available === false));
-        const admin = await browser.newPage();
+        const admin = await (await browser.createBrowserContext()).newPage();
         await admin.setCacheEnabled(false);
         await admin.setRequestInterception(true);
         admin.on("request", request => request.url().startsWith(base) ? request.continue() : request.abort());
