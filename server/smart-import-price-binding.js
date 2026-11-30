@@ -66,6 +66,68 @@ function legacyStayIdentity(stored, hotel, record, previous, archivedHotel) {
   return existing?.length === 1 ? JSON.stringify(stay) : null;
 }
 
+function bindPropertyPrices({ body, archive, previous, invalid }) {
+  const { payload } = archive;
+  const hotelOptions = payload.offerHotelOptions || [];
+  const options = hotelOptions.filter(item => item.propertyRate);
+  const conflicts = (payload.propertyReview || []).filter(item => item.conflictFields?.length);
+  const agrees = (a, b, field) => !normalizedText(a[field]) || !normalizedText(b[field]) ||
+    normalizedText(a[field]) === normalizedText(b[field]);
+  const sameProperty = (a, b) => normalizedText(a.name) && normalizedText(a.name) === normalizedText(b.name) &&
+    agrees(a, b, "address");
+  const compatible = (a, b) => sameProperty(a, b) && agrees(a, b, "room") && agrees(a, b, "ratePlan");
+  const oldOptions = (previous?.hotels || []).filter(item => item.importedPrice?.propertySourceId);
+  if (!body.hotels?.length && [...options, ...conflicts, ...oldOptions].some(item => sameProperty({ name: body.hotelName }, item))) {
+    throw invalid(0, "PROPERTY_OPERATOR_CONFIRMATION_REQUIRED");
+  }
+  if (!Array.isArray(body.hotels)) return body.hotels;
+  return body.hotels.map((hotel, index) => {
+    if (!hotel || typeof hotel !== "object") return hotel;
+    const claim = hotel.importedPrice || {};
+    const claimedIds = Array.isArray(hotel.propertySourceIds) ? hotel.propertySourceIds : [];
+    const old = oldOptions.find(item => hotel.id && item.id === hotel.id) ||
+      oldOptions.find(item => compatible(hotel, item));
+    const sourceId = old?.importedPrice.propertySourceId || claim.propertySourceId;
+    if (old && old.smartImportIntakeId !== payload.intakeId) throw invalid(index, "PROPERTY_SOURCE_MISMATCH");
+    if (conflicts.some(item => claimedIds.includes(item.sourceId) || compatible(hotel, item))) {
+      throw invalid(index, "PROPERTY_CONFLICT_UNRESOLVED");
+    }
+    const referenced = options.filter(item => item.propertySourceIds?.some(id => claimedIds.includes(id) || id === sourceId));
+    const matches = options.filter(item => compatible(hotel, item));
+    if (!sourceId && !referenced.length && !options.some(item => sameProperty(hotel, item))) {
+      if (claimedIds.length && !hotelOptions.some(item => item.checkoutSourceId && sameProperty(hotel, item) &&
+          claimedIds.every(id => item.propertySourceIds?.includes(id) || payload.propertyReview?.some(property =>
+            property.sourceId === id && property.candidateSourceIds?.includes(item.checkoutSourceId))))) {
+        throw invalid(index, "PROPERTY_SOURCE_MISMATCH");
+      }
+      return hotel;
+    }
+    const candidates = referenced.length ? referenced.filter(item => matches.includes(item)) : matches;
+    if (candidates.length !== 1) throw invalid(index, "PROPERTY_SOURCE_MISMATCH");
+    const { propertyRate, propertySourceIds } = candidates[0];
+    if (!propertySourceIds?.includes(propertyRate.sourceId) ||
+        (sourceId && sourceId !== propertyRate.sourceId) ||
+        (claim.propertySourceId && claim.propertySourceId !== propertyRate.sourceId) ||
+        claimedIds.some(id => !propertySourceIds.includes(id))) throw invalid(index, "PROPERTY_SOURCE_MISMATCH");
+    if (claim.kind !== "operator") throw invalid(index, "PROPERTY_OPERATOR_CONFIRMATION_REQUIRED");
+
+    const { sourcePrice, sourceCurrency, exchangeRate, price, currency } = hotel;
+    const operatorEur = claim.propertyBasis === "operator-eur";
+    const expectedCurrency = operatorEur ? "EUR" : propertyRate.currency;
+    if ((claim.propertyBasis && !operatorEur) || sourceCurrency !== expectedCurrency || currency !== "EUR" ||
+        [sourcePrice, exchangeRate, price].some(value => !Number.isFinite(value) || value <= 0) ||
+        (sourceCurrency === "EUR" && exchangeRate !== 1) ||
+        price !== Math.round(sourcePrice / exchangeRate * 100) / 100 ||
+        (body.currency && body.currency !== "EUR")) throw invalid(index, "PROPERTY_AMOUNT_OR_FX_MISMATCH");
+
+    return { ...hotel, id: old?.id || hotel.id || randomUUID(),
+      smartImportIntakeId: payload.intakeId, propertySourceIds,
+      ...(operatorEur ? { exchangeRateSource: "operator" } : {}),
+      importedPrice: { kind: "operator", propertySourceId: propertyRate.sourceId,
+        ...(operatorEur ? { propertyBasis: "operator-eur" } : {}) } };
+  });
+}
+
 function bindOfferPrices({ body, agencyId, intakes, previous, readArchivedHotel, invalid }) {
   if (!Array.isArray(body.hotels)) return body;
   const hotels = body.hotels.map((hotel, index) => {
@@ -117,4 +179,4 @@ function bindOfferPrices({ body, agencyId, intakes, previous, readArchivedHotel,
   return { ...body, hotels };
 }
 
-module.exports = { checkoutRecord, bindOfferPrices };
+module.exports = { checkoutRecord, bindOfferPrices, bindPropertyPrices };

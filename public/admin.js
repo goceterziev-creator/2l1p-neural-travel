@@ -3157,7 +3157,7 @@ function renderUniversalTravelReview(data = {}, files = []) {
   const hotelAuthority = hotel.sourceAuthority || {};
   const hotelOptions = data.offerHotelOptions?.length ? data.offerHotelOptions : (hotel.name ? [hotel] : []);
   const hotelSourceLinks = [...new Set([...(data.hotelLinks || []),hotel.url].filter(Boolean))];
-  const sourceCurrencies = [...new Set([candidate?.checkoutBinding ? "" : flight.currency, ...hotelOptions.map(h=>h.currency)].filter(c=>c && c !== "EUR"))];
+  const sourceCurrencies = [...new Set([candidate?.checkoutBinding ? "" : flight.currency, ...hotelOptions.map(h=>h.currency || h.propertyRate?.currency)].filter(c=>c && c !== "EUR"))];
   const occupancyFindings = globalThis.AYAHotelOccupancy.insufficient({ guests: $("guests")?.value, hotels: hotelOptions });
   const warnings = Array.from(new Set([...(data.warnings || []).map(universalWarningText),
     ...occupancyFindings.map(item => [item.hotelId, item.warning].filter(Boolean).join(" — "))].filter(Boolean)));
@@ -3261,17 +3261,24 @@ function renderUniversalTravelReview(data = {}, files = []) {
         ${conflict.headings.map(words => escapeHtml(words.map(word => word.text).join(" "))).join(" · ")}.
         Проверете оригинала и заетостта. „Операторска цена“ потвърждава само цената. Заетостта се проверява отделно.</p>`).join("")}
       ${hotelOptions.some(h => h.checkoutOcr?.status === "unavailable") ? "<p>OCR проверката на заетостта не е налична за част от checkout документите.</p>" : ""}
-      ${hotelOptions.length ? `<section><h3>Всички хотелски варианти</h3>${hotelOptions.map((h,i)=>`<label>${escapeHtml([h.name, h.address, h.room, h.ratePlan, h.checkoutSourceId].filter(Boolean).join(" · "))} — ${escapeHtml(h.currency || "въведете проверена цена в EUR")}<input id="reviewHotelPrice${i}" type="number" step="0.01" value="${Number(h.price || 0) || ""}" />${Array.isArray(h.priceEvidence) ? `<span><input id="reviewHotelOperator${i}" type="checkbox" /> Операторска цена</span>` : ""}${h.checkoutBinding && h.currency !== "EUR" ? `<small>Курс при импорта: ${escapeHtml(String(h.checkoutBinding.rate))} · ${escapeHtml(formatPrice(h.checkoutBinding.eurPrice, "EUR"))}</small>` : ""}${(h.priceEvidence || []).map(e => `<small>${escapeHtml([e.sourceId, e.label, e.text, e.role].filter(Boolean).join(" · "))}</small>`).join("")}</label>`).join("")}</section>` : ""}
+      ${hotelOptions.length ? `<section><h3>Всички хотелски варианти</h3>${hotelOptions.map((h,i)=>`<label>${escapeHtml([h.name, h.address, h.room, h.ratePlan, h.checkoutSourceId || h.propertyRate?.sourceId].filter(Boolean).join(" · "))} — ${escapeHtml(h.currency || h.propertyRate?.currency || "въведете проверена цена в EUR")}
+        ${h.propertyRate ? `<small>Наблюдавана тарифа, изисква операторско потвърждение. ${escapeHtml([h.nights ? h.nights + " нощувки" : "Нощувки за проверка", globalThis.AYAHotelOccupancy.label(h.occupancy), h.stayDates ? (typeof h.stayDates === "string" ? h.stayDates : JSON.stringify(h.stayDates)) : "Дати за проверка", h.meal || "Хранене за проверка", h.stars || "Категоризация за проверка"].join(" · "))}</small>` : ""}
+        <input id="reviewHotelPrice${i}" type="number" step="0.01" value="${Number(h.propertyRate?.amount ?? h.price) || ""}" />${Array.isArray(h.priceEvidence) ? `<span><input id="reviewHotelOperator${i}" type="checkbox" /> Операторска цена</span>` : ""}${h.checkoutBinding && h.currency !== "EUR" ? `<small>Курс при импорта: ${escapeHtml(String(h.checkoutBinding.rate))} · ${escapeHtml(formatPrice(h.checkoutBinding.eurPrice, "EUR"))}</small>` : ""}${(h.priceEvidence || []).map(e => `<small>${escapeHtml([e.sourceId, e.label, e.text, e.role].filter(Boolean).join(" · "))}</small>`).join("")}</label>`).join("")}</section>` : ""}
       ${(data.propertyReview || []).map((property, index) => `<label>${escapeHtml([property.sourceId, property.name,
         property.address || "без адрес", property.conflict ? "Противоречащи условия" : "Нееднозначна връзка",
         property.transferOnRequest === true ? "трансфер при заявка" : property.transferOnRequest === false ? "трансфер не се предлага" : ""].filter(Boolean).join(" · "))}
+        ${property.conflictFields?.length ? `<small>${escapeHtml([
+          ...property.conflictFields.map(field => ({ dates: "Дати", occupancy: "Заетост", price: "Цена" })[field]),
+          property.room, property.ratePlan, property.priceText, property.stayDates && JSON.stringify(property.stayDates),
+          globalThis.AYAHotelOccupancy.label(property.occupancy)
+        ].filter(Boolean).join(" · "))}</small>` : ""}
         <select id="reviewProperty${index}">
           <option value="">Изберете свързване или изключване</option>
           <option value="exclude">Изключи този документ</option>
           ${hotelOptions.map((option, optionIndex) => property.candidateSourceIds.includes(option.checkoutSourceId)
             ? `<option value="${optionIndex}">${escapeHtml([option.checkoutSourceId, option.name, option.address, option.room, option.ratePlan].filter(Boolean).join(" · "))}</option>` : "").join("")}
         </select></label>`).join("")}
-      ${sourceCurrencies.length ? `<section class="warning"><h3>Превалутиране към EUR</h3><div id="reviewExchangeRateStatus">Зареждане на дневните курсове…</div><p>Проверете или променете курса: колко единици от изходната валута са 1 EUR. Сумите се запазват в оригиналната валута и се превалутират само с този курс.</p>${sourceCurrencies.map((c,i)=>`<label>1 EUR = ${escapeHtml(c)}<input id="reviewExchangeRate${i}" type="number" step="any" min="0" placeholder="Курс" /></label>`).join("")}</section>` : ""}
+      ${sourceCurrencies.length ? `<section class="warning"><h3>Превалутиране към EUR</h3><div id="reviewExchangeRateStatus">Зареждане на дневните курсове…</div><p>Проверете или променете курса: колко единици от изходната валута са 1 EUR. Сумите се запазват в оригиналната валута и се превалутират само с този курс.</p>${sourceCurrencies.map((c,i)=>`<label>1 EUR = ${escapeHtml(c)}<input id="reviewExchangeRate${i}" data-source-currency="${escapeHtml(c)}" type="number" step="any" min="0" placeholder="Курс" /></label>`).join("")}</section>` : ""}
       <div class="actions" style="margin-top: 12px;">
         <button type="button" onclick="applyUniversalTravelIntakeResult()">Use Result</button>
         <button type="button" class="secondary" onclick="$('${escapeHtml(reviewTarget)}').innerHTML=''">Cancel</button>
@@ -3572,11 +3579,19 @@ async function applyUniversalTravelIntakeResult() {
     alert("Проверете разминаването в броя стаи и потвърдете изрична операторска цена.");
     return;
   }
+  if (options.some((option, i) => option.propertyRate && !$("reviewHotelOperator" + i)?.checked)) {
+    alert("Потвърдете изрично операторската цена за всяка наблюдавана property тарифа.");
+    return;
+  }
+  if (options.some(option => option.propertyRate) && (!data.intakeId || data.recoveryVerified !== true)) {
+    alert("Наблюдаваната хотелска тарифа изисква удостоверен архив на източника.");
+    return;
+  }
   const reviewedHotels = options.map((option, i) => {
-    const { checkoutOcr, ...h } = option;
+    const { checkoutOcr, propertyRate, ...h } = option;
     const operatorPrice = $("reviewHotelOperator" + i)?.checked;
     const price = Number($("reviewHotelPrice" + i)?.value ?? h.price);
-    const currency = h.currency || (price > 0 ? "EUR" : "");
+    const currency = h.currency || propertyRate?.currency || (price > 0 ? "EUR" : "");
     let importedPrice;
     if (data.mode === "GT63_SMART_IMPORT" && Array.isArray(h.priceEvidence) && price > 0) {
       if (operatorPrice || (!h.checkoutBinding && price !== h.price)) importedPrice = { kind: "operator" };
@@ -3608,12 +3623,15 @@ async function applyUniversalTravelIntakeResult() {
       return;
     }
     option.transferOnRequest ??= property.transferOnRequest;
-    if (option.classificationProvenance?.kind !== "operator-correction") option.stars ||= property.stars;
+    if (!options[Number(choice)].propertyRate && option.classificationProvenance?.kind !== "operator-correction") option.stars ||= property.stars;
     option.description ||= property.description;
     option.propertySourceIds = [...(option.propertySourceIds || []), property.sourceId];
   }
   const currencies = [...new Set([flight.importedFlightPrice?.kind === "source-total" ? "" : flight.currency, ...reviewedHotels.map(h=>h.currency)].filter(c=>c && c !== "EUR"))];
-  const rates = Object.fromEntries(currencies.map((c,i)=>[c,Number($("reviewExchangeRate"+i)?.value || 0)]));
+  const rateInputs = Object.fromEntries(currencies.map(currency => [
+    currency, $("smartImportReview")?.querySelector(`[data-source-currency="${CSS.escape(currency)}"]`)
+  ]));
+  const rates = Object.fromEntries(currencies.map(currency => [currency, Number(rateInputs[currency]?.value || 0)]));
   const requiresRate = [flight, ...reviewedHotels].some(item => item.currency && item.currency !== "EUR" &&
     item.importedPrice?.kind !== "checkout" && item.importedFlightPrice?.kind !== "source-total" && !(rates[item.currency]>0));
   if (requiresRate) { alert("Въведете положителен курс за всяка изходна валута. Не могат да се събират различни валути."); return; }
@@ -3627,7 +3645,7 @@ async function applyUniversalTravelIntakeResult() {
     const sourcePrice = item.price;
     const exchangeRate = item.importedFlightPrice?.kind === "source-total" ? item.importedFlightPrice.rate :
       item.importedPrice?.kind === "checkout" ? item.checkoutBinding.rate : sourceCurrency === "EUR" ? 1 : rates[sourceCurrency];
-    const rateInput=$("reviewExchangeRate"+currencies.indexOf(sourceCurrency));
+    const rateInput = rateInputs[sourceCurrency];
     const automatic = rateInput?.dataset?.quoteRate === String(exchangeRate);
     return {...item, sourcePrice, sourceCurrency, exchangeRate, exchangeRateDate:automatic ? rateInput.dataset.quoteDate : new Date().toISOString(), exchangeRateSource:automatic ? "ExchangeRate-API" : "operator", currency:"EUR", price: Math.round(sourcePrice / exchangeRate * 100) / 100};
   }
@@ -4402,6 +4420,18 @@ async function retryHotelPersistence() {
   }
 }
 
+function setHotelCardPrice(index, value) {
+  const hotel = hotels[index];
+  const price = Number(value || 0);
+  if (hotel.importedPrice?.propertySourceId && price !== hotel.price) {
+    hotel.importedPrice = { ...hotel.importedPrice, propertyBasis: "operator-eur" };
+    Object.assign(hotel, { sourcePrice: price, sourceCurrency: "EUR", exchangeRate: 1,
+      exchangeRateSource: "operator", exchangeRateDate: new Date().toISOString() });
+  }
+  hotel.price = price;
+  updateAutoPrice();
+}
+
 function renderHotelCards() {
   const box = document.getElementById("hotelCards");
 
@@ -4476,7 +4506,7 @@ function renderHotelCards() {
         <input placeholder="Not specified" value="${escapeHtml(h.roomsLeft || "")}" onchange="hotels[${i}].roomsLeft=this.value;updateAutoPrice();" />
       </label>
       <label>Hotel Price
-        <input type="number" step="0.01" placeholder="0.00" value="${Number(h.price || 0)}" onchange="hotels[${i}].price=Number(this.value||0);updateAutoPrice();" />
+        <input type="number" step="0.01" placeholder="0.00" value="${Number(h.price || 0)}" onchange="setHotelCardPrice(${i}, this.value)" />
       </label>
       ${h.importedPrice?.kind === "checkout" ? `<button type="button" onclick="hotels[${i}].importedPrice={kind:'operator'};renderHotelCards();">Използвай операторска цена</button>` : ""}
       ${h.importedPrice?.kind === "operator" ? `<small>Операторска цена</small>` : ""}
@@ -4501,7 +4531,7 @@ function renderHotelCards() {
       >${escapeHtml(h.description || "")}</textarea>
       <textarea
         placeholder="Hotel Image URLs"
-        onchange="hotels[${i}].images=uniqueHotelImages(this.value.split('\n').map(x=>x.trim()).filter(Boolean));renderHotelCards();updateAutoPrice();"
+        onchange="hotels[${i}].images=uniqueHotelImages(splitLines(this.value));renderHotelCards();updateAutoPrice();"
       >${escapeHtml(Array.isArray(h.images) ? h.images.join("\n") : "")}</textarea>
 
       <button

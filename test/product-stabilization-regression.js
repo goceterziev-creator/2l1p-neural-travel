@@ -66,6 +66,49 @@ test("reservation total is bound once, distinct from tax, fees and other observa
   assert.match(occupancy.warning({ guests: "3 adults", hotels: [operator] }), /2 от 3/);
 });
 
+test("property rate assembly preserves identity, observed scope and checkout authority", () => {
+  const fixtures = Object.values(require("./fixtures/smart-import/bucharest-property-rate.json"));
+  const props = fixtures.map((record, i) => hotel.smartHotelRecord({
+    ...record, pageKind: "property", priceRole: "stay_total", nights: 10, occupancy: { adults: 3 }
+  }, "SRC-" + (i + 2)));
+  const group = (...records) => hotel.groupSmartHotelScreenshots(records);
+  const checkout = (source, price) => hotel.smartHotelRecord({
+    ...source, pageKind: "checkout", priceText: price, priceLabel: "Общо"
+  }, "SRC-5");
+  assert.equal(group(props[0]).hotels.length, 1);
+  for (const list of [props, [...props].reverse()]) {
+    const result = group(...list);
+    assert.deepEqual(result.propertyReview, []);
+    assert.deepEqual(result.hotels.map(h => h.name), list.map(h => h.name));
+    assert.deepEqual(result.hotels.map(h => h.propertyRate.sourceId), list.map(h => h.sourceId));
+    assert(result.hotels.every(h => h.price === 0 && h.currency === "" && h.stars === "" &&
+      h.occupancy.children === null && h.occupancy.confirmed === false && h.meal === undefined));
+  }
+  assert.deepEqual(group(...props).hotels.map(x => x.propertyRate.amount), [980, 738, 1080]);
+  const clone = hotel.smartHotelRecord(props[0], "SRC-6");
+  assert.deepEqual(group(props[0], clone).hotels.map(h => h.propertySourceIds), [["SRC-2", "SRC-6"]]);
+  for (const price of ["€ 980", "€ 999"]) {
+    const result = group(props[0], checkout(props[0], price));
+    assert.equal(result.hotels.length, 1);
+    const [option] = result.hotels;
+    assert.equal(option.price, price === "€ 980" ? 980 : 999);
+    assert.equal(option.propertyRate, undefined);
+    assert.deepEqual(option.propertySourceIds, ["SRC-2"]);
+    assert.deepEqual(option.priceEvidenceRecords.map(e => e.text), [price, "€ 980"]);
+  }
+  for (const change of [
+    { priceText: "980" }, { priceText: "" }, { priceRole: "per_night" },
+    { priceLabel: "per night" }, { priceLabel: "Genius credits" }, { address: "" }, { room: "", ratePlan: "" }
+  ]) {
+    const bad = hotel.smartHotelRecord({ ...props[0], ...change }, "SRC-2");
+    assert.equal(group(bad).hotels.length, 0);
+    assert.equal(group(bad).propertyReview.length, 1);
+  }
+  const option = group(props[0]).hotels[0];
+  assert.equal(checkoutRecord({ intakeId: "SMART-1796038587542-ccfb7a", agencyId: "QA",
+    hotel: option, source: { sourceId: "SRC-2", sourceType: "hotel" }, parsed: props[0] }), null);
+});
+
 test("Bucharest Debug JSON replay retains price and party boundaries across sources", () => {
   const make = (sourceId, fields) => hotel.smartHotelRecord({ ...rin, ...fields }, sourceId);
   const cozy = make("SRC-2", { name:"Cozy SoRaDa 2 apartment", priceText:"€ 660.66", priceLabel:"Общо" });

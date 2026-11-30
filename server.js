@@ -2205,7 +2205,9 @@ const hotels = inputHotels.length
       ...(h.importedPrice?.kind === "checkout" && h.importedPrice.version === 2 ? {
         importedPrice: { kind: "checkout", version: h.importedPrice.version, referenceId: h.importedPrice.referenceId, intakeId: h.importedPrice.intakeId,
           sourceId: h.importedPrice.sourceId, sourceIds: [h.importedPrice.sourceId] }
-      } : h.importedPrice?.kind === "operator" ? { importedPrice: { kind: "operator", sourceIds: [] } } : {}),
+      } : h.importedPrice?.kind === "operator" ? { importedPrice: { kind: "operator", sourceIds: [],
+        ...(h.smartImportIntakeId && h.importedPrice.propertySourceId ? { propertySourceId: h.importedPrice.propertySourceId,
+          ...(h.importedPrice.propertyBasis === "operator-eur" ? { propertyBasis: "operator-eur" } : {}) } : {}) } } : {}),
       ...(h.address ? { address: h.address } : {}),
       ...(h.ratePlan ? { ratePlan: h.ratePlan } : {}),
       ...(h.stayDates ? { stayDates: h.stayDates } : {}),
@@ -7498,16 +7500,6 @@ async function renderOfferHtml(offer, options = {}) {
     "малдивски": "https://images.unsplash.com/photo-1514282401047-d79a71a590e8"
   };
 
-  const autoHotelImages = {
-    rome: "https://images.unsplash.com/photo-1566073771259-6a8506099945",
-    rim: "https://images.unsplash.com/photo-1566073771259-6a8506099945",
-    "рим": "https://images.unsplash.com/photo-1566073771259-6a8506099945",
-    maldives: "https://images.unsplash.com/photo-1573843981267-be1999ff37cd",
-    maldive: "https://images.unsplash.com/photo-1573843981267-be1999ff37cd",
-    "малдиви": "https://images.unsplash.com/photo-1573843981267-be1999ff37cd",
-    default: "https://images.unsplash.com/photo-1566073771259-6a8506099945"
-  };
-
   function cleanText(value = "") {
     return String(value || "")
       .replace(/Genius.*?\./gi, "")
@@ -7915,10 +7907,6 @@ async function renderOfferHtml(offer, options = {}) {
     resolvedDestinationImage ||
     offer.destinationImage ||
     "https://images.unsplash.com/photo-1500530855697-b586d89ba3ee";
-  const hotelFallbackImage =
-    autoHotelImages[destinationImageKey] ||
-    autoHotelImages.default;
-
   const heroParagraphs = normalizeHeroParagraphs(splitDescription(offer.destinationDescription), offer.destination);
   const experienceItems = destinationExperienceItems(offer.destination);
   const tripHighlights = [
@@ -7989,7 +7977,7 @@ async function renderOfferHtml(offer, options = {}) {
   const hotelsWithImages = await Promise.all(hotels.map(async (hotel) => {
     const verifiedImage = verifiedHotelImagePath(hotel.name, destinationName);
     const existingImages = uniqueHotelImages([...(hotel.images || []), ...(verifiedImage ? [new URL(verifiedImage, LIVE_BASE_URL).href] : [])], 6);
-    if (existingImages.length >= 3 || !hotel.name) {
+    if (existingImages.length >= 3 || !hotel.name || hotel.importedPrice?.propertySourceId) {
       return { ...hotel, images: existingImages };
     }
 
@@ -8070,7 +8058,7 @@ async function renderOfferHtml(offer, options = {}) {
     const primaryImages = providedImages.length ? providedImages : [directImage].filter(Boolean);
     let images = arrangeHotelGalleryImages(primaryImages, 3, usedRenderedHotelImageKeys);
 
-    if (images.length < 3 && hotel.name) {
+    if (images.length < 3 && hotel.name && !hotel.importedPrice?.propertySourceId) {
       const extraImages = await findHotelImagesWithSerpApi(
         hotel.name,
         hotel.area || destinationName,
@@ -8082,10 +8070,6 @@ async function renderOfferHtml(offer, options = {}) {
       ];
     }
 
-    if (!images.length && hotelFallbackImage) {
-      // A repeated destination fallback is preferable to an empty hotel card.
-      images = uniqueHotelImages([hotelFallbackImage], 1);
-    }
     hotelGalleries.push(images);
   }
 
@@ -8121,7 +8105,7 @@ async function renderOfferHtml(offer, options = {}) {
           <div class="hotel-images">
             ${images.map((src) => `<img src="${escapeAttr(src)}" alt="${escapeAttr(cleanText(hotel.name || "Хотел"))}" onerror="this.closest('.hotel-images').classList.add('has-missing-image'); this.remove();" />`).join("")}
           </div>
-        ` : ""}
+        ` : '<p class="quiet-note">Няма потвърдена снимка на това настаняване.</p>'}
         <div class="hotel-option-body">
 
         <div class="card-kicker">Настаняване</div>
@@ -9800,7 +9784,8 @@ app.get("/api/offers/:id/print", async (req, res) => {
     const prepared = await prepareHotelPrintImages(input, printOptions, {
       origin: LIVE_BASE_URL,
       resolveImage: resolveGt63HotelPrintImage,
-      findImages: findHotelImagesWithSerpApi
+      findImages: (name, destination, limit) => getHotels(offer).some(hotel =>
+        hotel.importedPrice?.propertySourceId && hotel.name === name) ? [] : findHotelImagesWithSerpApi(name, destination, limit)
     });
     const html = renderGt63PrintOfferHtml({ ...offer, proposalInput: prepared }, { ...printOptions, enforceHotelCoverage: true });
     res.setHeader("Content-Type", "text/html; charset=UTF-8");
@@ -11933,7 +11918,7 @@ function buildHotelGeminiHints(hotel = {}) {
 
 async function buildSmartImportHotelOption(hotel = {}, parsed = {}, destination = "", index = 0, smartVision = null) {
   const option = enrichHotelImportFallbacks(hotel, parsed, destination || "");
-  const imageUrls = await findHotelImagesWithSerpApi(
+  const imageUrls = hotel.propertyRate ? [] : await findHotelImagesWithSerpApi(
     option.name,
     option.area || destination || "",
     3
@@ -12061,7 +12046,8 @@ Read occupancy, nights and stayDates from the checkout reservation summary for t
   const hotelOptions = await Promise.all(grouped.hotels.map((parsed, index) => buildSmartImportHotelOption(
     { ...normalizeHotelTextToBulgarian(parsed), ...(smartSources ? {
       price: parsed.price, currency: parsed.currency, occupancy: parsed.occupancy,
-      priceEvidence: parsed.priceEvidenceRecords, checkoutSourceId: parsed.sourceId,
+      priceEvidence: parsed.priceEvidenceRecords,
+      ...(parsed.propertyRate ? { propertyRate: parsed.propertyRate, stars: "" } : { checkoutSourceId: parsed.sourceId }),
       address: parsed.address, ratePlan: parsed.ratePlan, stayDates: parsed.stayDates,
       propertySourceIds: parsed.propertySourceIds, transferOnRequest: parsed.transferOnRequest, ...hotelBookingConditions(parsed)
     } : {}) }, parsed, destination || "", index, smartVision
@@ -12289,18 +12275,25 @@ function readVerifiedSmartImportArchive(intakeId, intake = {}) {
 }
 
 function bindAppliedSmartImportIntake(body = {}, db = {}, req = {}, previous = null) {
-  const intakeId = String(body.smartImportIntakeId || previous?.smartImportIntakeId || "").trim();
-  if (!intakeId) return { ...body, smartImportIntakeId: "" };
+  const propertyCandidates = safeArray(body.hotels).filter(hotel => hotel?.importedPrice?.kind !== "checkout");
+  const links = [
+    ...safeArray(body.flights).flatMap(flight => [flight?.importSelection?.intakeId, flight?.importedFlightPrice?.intakeId]),
+    ...safeArray(body.hotels).flatMap(hotel => [hotel?.smartImportIntakeId, hotel?.importedPrice?.intakeId, hotel?.checkoutBinding?.intakeId])
+  ].filter(value => typeof value === "string" && value.trim());
+  const hotelIntakeId = propertyCandidates.find(hotel => hotel?.smartImportIntakeId)?.smartImportIntakeId;
+  const intakeId = String(body.smartImportIntakeId || previous?.smartImportIntakeId || hotelIntakeId || "").trim();
+  if (!intakeId) {
+    if (propertyCandidates.some(hotel => hotel?.importedPrice?.propertySourceId || hotel?.propertySourceIds?.length)) {
+      throw routeError("Property source requires a verified intake", 422, { code: "PROPERTY_INTAKE_REQUIRED" });
+    }
+    return { ...body, smartImportIntakeId: "" };
+  }
   if (!/^SMART-\d{13}-[a-f0-9]{6}$/.test(intakeId)) throw routeError("Invalid Smart Import intake identity", 422, { code: "SMART_IMPORT_INTAKE_INVALID" });
   const intake = db.smartImportPriceEvidenceV1?.[intakeId];
   if (!intake) throw routeError("Smart Import intake is unknown", 422, { code: "SMART_IMPORT_INTAKE_UNKNOWN" });
   if (intake.agencyId !== getCurrentAgencyId(req)) throw routeError("Smart Import intake belongs to another agency", 403, { code: "SMART_IMPORT_INTAKE_AGENCY_MISMATCH" });
   const archive = readVerifiedSmartImportArchive(intakeId, intake);
   if (!archive) throw routeError("Smart Import archive is unavailable or failed integrity checks", 422, { code: "SMART_IMPORT_ARCHIVE_UNAVAILABLE" });
-  const links = [
-    ...safeArray(body.flights).flatMap(flight => [flight?.importSelection?.intakeId, flight?.importedFlightPrice?.intakeId]),
-    ...safeArray(body.hotels).flatMap(hotel => [hotel?.smartImportIntakeId, hotel?.importedPrice?.intakeId, hotel?.checkoutBinding?.intakeId])
-  ].filter(value => typeof value === "string" && value.trim());
   if (!links.length) throw routeError("Smart Import intake is not linked to applied offer evidence", 422, { code: "SMART_IMPORT_INTAKE_UNRELATED" });
   if (links.some(value => value !== intakeId)) throw routeError("Offer evidence refers to a different Smart Import intake", 422, { code: "SMART_IMPORT_INTAKE_STALE" });
   const validSourceIds = new Set(archive.sources.map(source => source.sourceId));
@@ -12308,7 +12301,12 @@ function bindAppliedSmartImportIntake(body = {}, db = {}, req = {}, previous = n
       safeArray(hotel.classificationProvenance?.sourceIds).some(sourceId => !validSourceIds.has(sourceId)))) {
     throw routeError("Hotel classification provenance refers to a source outside its Smart Import intake", 422, { code: "SMART_IMPORT_CLASSIFICATION_SOURCE_MISMATCH" });
   }
-  return { ...body, smartImportIntakeId: intakeId };
+  const hotels = smartImportPriceBinding.bindPropertyPrices({
+    body, archive, previous,
+    invalid: (hotelIndex, code) => routeError(`Невалидна property тарифа за хотелски вариант ${hotelIndex + 1}: ${code}`,
+      422, { hotelIndex, code })
+  });
+  return { ...body, hotels, smartImportIntakeId: intakeId };
 }
 
 function bindHotelClassificationCorrections(offer = {}, previous = null, req = {}) {
