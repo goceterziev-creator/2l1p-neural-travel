@@ -89,6 +89,9 @@ function groupHotelScreenshots(records) {
     return base;
   }), unresolved };
 }
+function hasSingleHotelAmount(priceText) {
+  return /^(?:(?:[A-Z]{3}|[€£])\s*(?:\d+|\d{1,3}(?:[ \u00a0\u202f.,]\d{3})+)(?:[.,]\d{1,2})?|(?:\d+|\d{1,3}(?:[ \u00a0\u202f.,]\d{3})+)(?:[.,]\d{1,2})?\s*(?:[A-Z]{3}|[€£]))$/iu.test(priceText);
+}
 // The visible label and amount must come from the same checkout price row.
 function smartHotelRecord(parsed, sourceId) {
   const priceText = String(parsed.priceText || "").trim();
@@ -96,7 +99,7 @@ function smartHotelRecord(parsed, sourceId) {
   const currency = currencyFromText(priceText);
   const verifiedTotal = parsed.priceRole === "stay_total" &&
     /^(?:общо|крайна цена|цена за престоя|total|grand total|total (?:reservation|stay price|price|for the stay))[:.]?$/iu.test(label) &&
-    /^(?:(?:[A-Z]{3}|[€£])\s*(?:\d+|\d{1,3}(?:[ \u00a0\u202f.,]\d{3})+)(?:[.,]\d{1,2})?|(?:\d+|\d{1,3}(?:[ \u00a0\u202f.,]\d{3})+)(?:[.,]\d{1,2})?\s*(?:[A-Z]{3}|[€£]))$/iu.test(priceText) &&
+    hasSingleHotelAmount(priceText) &&
     Boolean(currency) && moneyFromText(priceText) > 0;
   return { ...parsed, sourceId, price: verifiedTotal && parsed.pageKind === "checkout" ? moneyFromText(priceText) : 0,
     currency: verifiedTotal && parsed.pageKind === "checkout" ? currency : "",
@@ -128,22 +131,47 @@ function groupSmartHotelScreenshots(records) {
   const properties = records.filter(isProperty);
   const unresolved = records.filter(item => !isProperty(item) && !key(item.name));
   const rates = records.filter(item => !isProperty(item) && key(item.name));
-  for (const record of rates) {
-    const signature = item => JSON.stringify([
-      key(item.name), key(item.address), key(item.room), key(item.ratePlan), item.price,
-      item.currency, item.priceEvidence?.text, hotelStay(item.stayDates), item.nights,
-      item.nonRefundable, item.meal, item.occupancy, item.transferOnRequest
-    ]);
+  const signature = item => JSON.stringify([
+    key(item.name), key(item.address), key(item.room), key(item.ratePlan), item.price,
+    item.currency, item.priceEvidence?.text, hotelStay(item.stayDates), item.nights,
+    item.nonRefundable, item.meal, item.occupancy, item.transferOnRequest
+  ]);
+  const sameProperty = (property, option) => key(property.name) && key(option.name) === key(property.name) &&
+    (!streetAddress(property) || !streetAddress(option) || streetAddress(option) === streetAddress(property));
+  const addOption = (record, candidates, propertyRate = null) => {
     const evidence = record.priceEvidence?.text ? [record.priceEvidence] : [];
-    const existing = options.find(item => signature(item) === signature(record) &&
+    const existing = candidates.find(item => signature(item) === signature(record) &&
       streetAddress(item) && streetAddress(record));
-    if (existing) existing.priceEvidenceRecords.push(...evidence);
-    else options.push({ ...record, priceEvidenceRecords: evidence, propertySourceIds: [] });
+    const propertySourceIds = propertyRate ? [record.sourceId] : [];
+    if (existing) {
+      existing.priceEvidenceRecords.push(...evidence);
+      existing.propertySourceIds.push(...propertySourceIds);
+    } else {
+      options.push({ ...record, priceEvidenceRecords: evidence, propertySourceIds,
+        ...(propertyRate ? { propertyRate, stars: "" } : {}) });
+    }
+  };
+  for (const record of rates) addOption(record, options);
+
+  const existingRates = options.slice();
+  const standalone = new Set();
+  for (const property of properties) {
+    const { priceEvidence: evidence } = property;
+    if (property.pageKind !== "property" || !key(property.name) || !streetAddress(property) ||
+        !(key(property.room) || key(property.ratePlan)) ||
+        evidence?.role !== "stay_total" || evidence.sourceId !== property.sourceId ||
+        !/^SRC-[1-8]$/.test(property.sourceId || "") ||
+        !hasSingleHotelAmount(evidence.text) || !evidence.currency ||
+        /(?:per night|nightly|на (?:нощ|нощувка)|genius credits?|кредити|subtotal|deposit|депозит|cancellation fee|такса за анулиране)/iu.test(evidence.label) ||
+        existingRates.some(option => sameProperty(property, option))) continue;
+    const amount = moneyFromText(evidence.text);
+    if (!(amount > 0)) continue;
+    addOption(property, options.filter(option => option.propertyRate), { ...evidence, amount });
+    standalone.add(property);
   }
 
-  const propertyReview = properties.map(property => {
-    const candidates = options.filter(option => key(property.name) && key(option.name) === key(property.name) &&
-      (!streetAddress(property) || !streetAddress(option) || streetAddress(option) === streetAddress(property)));
+  const propertyReview = properties.filter(property => !standalone.has(property)).map(property => {
+    const candidates = options.filter(option => sameProperty(property, option));
     const exact = candidates.filter(option => streetAddress(property) && streetAddress(option) === streetAddress(property));
     const conflict = exact.some(option => conflictingHotelStays(property.stayDates, option.stayDates));
     return { property, candidates, exact, conflict, auto: exact.length > 0 && exact.length === candidates.length };
@@ -161,7 +189,7 @@ function groupSmartHotelScreenshots(records) {
     const { property } = item;
     for (const option of item.exact) {
       for (const field of ["stars", "area", "location", "description"]) {
-        if (field === "stars" && option.classificationProvenance?.kind === "operator-correction") continue;
+        if (field === "stars" && (option.propertyRate || option.classificationProvenance?.kind === "operator-correction")) continue;
         option[field] ||= property[field];
       }
       // Keep checkout conditions tied to the checkout source.

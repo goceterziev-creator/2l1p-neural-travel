@@ -11933,7 +11933,7 @@ function buildHotelGeminiHints(hotel = {}) {
 
 async function buildSmartImportHotelOption(hotel = {}, parsed = {}, destination = "", index = 0, smartVision = null) {
   const option = enrichHotelImportFallbacks(hotel, parsed, destination || "");
-  const imageUrls = await findHotelImagesWithSerpApi(
+  const imageUrls = hotel.propertyRate ? [] : await findHotelImagesWithSerpApi(
     option.name,
     option.area || destination || "",
     3
@@ -12061,7 +12061,8 @@ Read occupancy, nights and stayDates from the checkout reservation summary for t
   const hotelOptions = await Promise.all(grouped.hotels.map((parsed, index) => buildSmartImportHotelOption(
     { ...normalizeHotelTextToBulgarian(parsed), ...(smartSources ? {
       price: parsed.price, currency: parsed.currency, occupancy: parsed.occupancy,
-      priceEvidence: parsed.priceEvidenceRecords, checkoutSourceId: parsed.sourceId,
+      priceEvidence: parsed.priceEvidenceRecords,
+      ...(parsed.propertyRate ? { propertyRate: parsed.propertyRate, stars: "" } : { checkoutSourceId: parsed.sourceId }),
       address: parsed.address, ratePlan: parsed.ratePlan, stayDates: parsed.stayDates,
       propertySourceIds: parsed.propertySourceIds, transferOnRequest: parsed.transferOnRequest, ...hotelBookingConditions(parsed)
     } : {}) }, parsed, destination || "", index, smartVision

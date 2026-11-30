@@ -1,0 +1,32 @@
+{
+  "hotel-lake.jpg": {
+    "name": "One Luxury Apartments - One Lake Club II",
+    "address": "Str. Marin Preda 10, Sector 2, București",
+    "room": "Делукс апартамент с 1 спалня",
+    "priceLabel": "Включва данъци и такси",
+    "priceText": "€ 980",
+    "stayDates": "втор., 1 дек. — пет., 11 дек.",
+    "rating": "9.9",
+    "stars": "4"
+  },
+  "hotel-residence.jpg": {
+    "name": "Best Residence - High-End Suites - by Solinis Homes",
+    "address": "Șoseaua Panduri 14, Sector 5, București",
+    "room": "Делукс апартамент",
+    "priceLabel": "",
+    "priceText": "€ 738",
+    "stayDates": null,
+    "rating": "9.5",
+    "stars": "3"
+  },
+  "hotel-floreasca.jpg": {
+    "name": "ONE Luxury Apartments - Floreasca Towers",
+    "address": "Strada Gara Herăstrău 2a, Sector 2, București",
+    "room": "Делукс апартамент с 1 спалня",
+    "priceLabel": "10 нощувки, 3 възрастни",
+    "priceText": "€ 1 080",
+    "stayDates": null,
+    "rating": "9.4",
+    "stars": "4"
+  }
+}
