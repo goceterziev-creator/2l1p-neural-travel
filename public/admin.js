@@ -3142,12 +3142,13 @@ function universalWarningText(warning = "") {
 }
 
 function hotelImageCandidatePreview(candidate) {
-  const safe = value => typeof value === "string" && /^https?:\/\//i.test(value) ? escapeHtml(value) : "";
+  const safe = value => typeof value === "string" && /^(?:https?:\/\/|\/images\/hotel-cache\/[a-f0-9]{64}\.jpg$)/i.test(value) ? escapeHtml(value) : "";
   const thumb = safe(candidate.thumbnailUrl);
   const source = safe(candidate.sourcePage);
   return `<span style="display:block;margin:.5rem 0">
     ${thumb ? `<img src="${thumb}" alt="" width="96" height="64" loading="lazy" referrerpolicy="no-referrer">` : ""}
     ${escapeHtml(candidate.title || "Снимка без заглавие")} · ${escapeHtml(candidate.status)}
+    ${candidate.available === false ? '<strong>Снимката е недостъпна</strong>' : ""}
     ${source ? `<a href="${source}" target="_blank" rel="noopener noreferrer">${escapeHtml(candidate.source || "Страница източник")}</a>` : ""}
   </span>`;
 }
@@ -4376,7 +4377,7 @@ async function persistReviewedHotelImages(hotelId) {
   const matches = hotels.filter(hotel => hotelId && hotel.id === hotelId);
   if (matches.length !== 1) { alert("A unique saved hotel ID is required. Assign identities first."); return; }
   const hotel = matches[0];
-  if (hotel.smartImportIntakeId) {
+  if (hotel.smartImportIntakeId || hotel.importedPrice?.intakeId) {
     const offerId = editingOfferId;
     const version = editingOfferVersion;
     try {
@@ -4390,6 +4391,8 @@ async function persistReviewedHotelImages(hotelId) {
       alert("Кандидат-снимките от архива са недостъпни.");
       return;
     }
+    alert("Няма налични кандидат-снимки от удостоверения архив.");
+    return;
   }
   const raw = prompt(`Reviewed ORIGINAL image URLs for ${matches[0].name} (${hotelId}). Enter 1–3 URLs, one per line. PDF fallback/cache output is not evidence.`);
   if (raw === null) return;
@@ -4405,8 +4408,7 @@ async function persistReviewedHotelImages(hotelId) {
 }
 function openHotelImageReview(hotel, candidates) {
   const dialog = document.createElement("dialog");
-  dialog.style.maxHeight = "85vh";
-  dialog.style.maxWidth = "min(46rem, 90vw)";
+  dialog.className = "hotel-image-review";
   dialog.innerHTML = `<form method="dialog">
     <h3>Снимки · ${escapeHtml(hotel.name)}</h3>
     <p>${escapeHtml(hotel.address || "")} · ${escapeHtml(hotel.room || "")}</p>
@@ -4602,9 +4604,12 @@ function renderHotelCards() {
       >${escapeHtml(h.description || "")}</textarea>
       <textarea
         placeholder="Hotel Image URLs"
+        ${h.smartImportIntakeId || h.importedPrice?.intakeId ? "readonly" : ""}
         onchange="hotels[${i}].images=uniqueHotelImages(splitLines(this.value));renderHotelCards();updateAutoPrice();"
       >${escapeHtml(Array.isArray(h.images) ? h.images.join("\n") : "")}</textarea>
 
+      ${h.smartImportIntakeId ? (h.images || []).map(url => `<div><img src="${escapeHtml(url)}" alt="Потвърдена снимка" width="96" loading="lazy"
+        onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span hidden>Потвърдената снимка е недостъпна</span></div>`).join("") : ""}
       <button
         type="button"
         onclick="removeHotel(${i})"

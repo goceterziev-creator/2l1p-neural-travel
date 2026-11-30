@@ -2647,6 +2647,23 @@
         border-radius: 16px;
       }
     }
+
+    .hotel-image-review {
+      box-sizing: border-box;
+      width: min(46rem, calc(100vw - 2rem));
+      max-height: 85dvh;
+      overflow: auto;
+      color: #0f172a;
+      background: #fff;
+      border: 1px solid #64748b;
+      border-radius: .75rem;
+    }
+    .hotel-image-review :is(label, p, h3, span, strong) { color: #0f172a; }
+    .hotel-image-review a { color: #17408b; }
+    .hotel-image-review select { color: #0f172a; background: #fff; }
+    .hotel-image-review input[type="checkbox"] { width: 1.25rem; min-height: 1.25rem; }
+    [data-persist-hotel-id] { scroll-margin-block: 7rem; }
+
   </style>
 </head>
 

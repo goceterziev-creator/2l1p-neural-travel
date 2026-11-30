@@ -279,6 +279,7 @@ async function verifyPropertyRate(browser) {
   await page.setCookie({ name: "aya_session", value: session, url: base });
   const dialogs = [];
   page.on("dialog", dialog => { dialogs.push(dialog.message()); return dialog.accept(); });
+  if (imageEnrichment) await page.setViewport({ width: 360, height: 700, isMobile: true, hasTouch: true });
   await page.goto(base + "/admin", { waitUntil: "networkidle0" });
   await page.click("#createSurfaceToggle");
   await page.evaluate(names => {
@@ -356,22 +357,8 @@ async function verifyPropertyRate(browser) {
   assert.equal(applied.flights[0].outboundSegments[0].departure, "2026-12-01T10:55");
   assert.equal(applied.flights[0].importedFlightPrice.kind, "operator");
 
-  let photos = propertyFx || imageEnrichment ? [] : await Promise.all([101, 123, 145].map(async (width, index) => {
-    const filename = String(index + 1).repeat(64) + ".jpg";
-    const directory = path.join(temp, "HOTEL_PRINT_IMAGES");
-    fs.mkdirSync(directory, { recursive: true });
-    await require("sharp")({ create: { width, height: 77, channels: 3,
-      background: ["red", "green", "blue"][index] } }).jpeg().toFile(path.join(directory, filename));
-    return base + "/images/hotel-cache/" + filename;
-  }));
-  for (const [index, photo] of photos.entries()) {
-    const field = (await page.$$('textarea[placeholder="Hotel Image URLs"]'))[index];
-    assert(field);
-    await field.click();
-    await field.type(photo);
-    assert.equal(await field.evaluate(input => input.value), photo);
-    await page.keyboard.press("Tab");
-  }
+  let photos = [];
+  assert(await page.$$eval('textarea[placeholder="Hotel Image URLs"]', fields => fields.every(field => field.readOnly)));
   const cardImages = () => page.$$eval('textarea[placeholder="Hotel Image URLs"]', fields => fields.map(field => field.value));
   assert.deepEqual(await cardImages(), photos.length ? photos : ["", "", ""]);
 
@@ -424,12 +411,38 @@ async function verifyPropertyRate(browser) {
           operationId: "wrong-candidate-" + crypto.randomUUID(), confirmedHotelIdentity: true,
           candidates: [{ hotelId: target.id, candidateId: other.id, subject: "exterior" }] }) });
       assert.equal(wrong.status, 422);
+      for (const candidate of [{ hotelId: target.id, url: mockGalleryHost + "/outside.jpg", source: "hotel-lookup" },
+        { hotelId: target.id, candidateId: candidates.find(item => item.status === "REJECTED")?.id || "rejected", subject: "exterior" }]) {
+        const deniedPhoto = await fetch(candidatePath + "images", { method: "POST", headers: { cookie, "Content-Type": "application/json" },
+          body: JSON.stringify({ offerId: id, expectedVersion: offerVersion, hotelId: target.id,
+            operationId: crypto.randomUUID(), confirmedHotelIdentity: true, candidates: [candidate] }) });
+        assert.equal(deniedPhoto.status, 422);
+      }
       assert(candidates.some(candidate => candidate.status === "CANDIDATE"));
       const button = `[data-persist-hotel-id="${target.id}"]:not(:disabled)`;
       await page.waitForSelector(button, { visible: true });
-      await page.click(button);
+      await page.$eval(button, el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+      await page.waitForFunction(selector => {
+        const button = document.querySelector(selector);
+        const rect = button?.getBoundingClientRect();
+        return rect && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      }, {}, button);
+      await page.tap(button);
       await page.waitForSelector("dialog[open] [data-image-candidate]", { timeout: 8000 })
         .catch(error => { throw new Error("Image Review did not open: " + dialogs.slice(-3).join(" | "), { cause: error }); });
+      const contrast = await page.$eval("dialog.hotel-image-review", dialog => {
+        const luminance = color => color.match(/\d+/g).slice(0, 3).map(Number).reduce((sum, v, i) => {
+          const t = v / 255;
+          return sum + [0.2126, 0.7152, 0.0722][i] * (t <= 0.04045 ? t / 12.92 : ((t + 0.055) / 1.055) ** 2.4);
+        }, 0);
+        const bg = luminance(getComputedStyle(dialog).backgroundColor);
+        return Math.min(...[...dialog.querySelectorAll("p,label,a,span,select")].map(el => {
+          const fg = luminance(getComputedStyle(el).color);
+          return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+        }));
+      });
+      assert(contrast >= 4.5, "Mobile dialog contrast " + contrast);
+      console.log("PASS mobile Review opened by Chromium touch, minimum contrast", contrast.toFixed(2));
       if (process.env.AYA_IMAGE_ARTIFACTS) await page.screenshot({ path: path.join(process.env.AYA_IMAGE_ARTIFACTS, "review-" + index + ".png") });
       await page.select(`[data-image-candidate="${candidates[0].id}"]`, "exterior");
       await page.click("[data-image-verification]");
@@ -456,6 +469,12 @@ async function verifyPropertyRate(browser) {
     return { status: response.status, ...(await response.json()) };
   };
   const payload = saved.offer;
+  if (imageEnrichment) for (const method of ["POST", "PUT"]) {
+    const result = await request(method, { ...payload, hotels: payload.hotels.map((hotel, i) =>
+      i === 0 ? { ...hotel, images: [mockGalleryHost + "/outside.jpg"] } : hotel) });
+    assert.equal(result.status, 422);
+    assert.match(result.error, /Archived photo candidate required/);
+  }
   for (const method of ["POST", "PUT"]) {
     for (const [change, code] of [
       [{ importedPrice: undefined }, "PROPERTY_OPERATOR_CONFIRMATION_REQUIRED"],
@@ -473,9 +492,10 @@ async function verifyPropertyRate(browser) {
     }
   }
   assert.equal((await read()).offerVersion, saved.offerVersion);
-  const manual = await request("POST", { destination: "Букурещ", currency: "EUR", hotels: [{ name: "Manual QA", price: 500 }] });
+  const manual = await request("POST", { destination: "Букурещ", currency: "EUR", hotels: [{ name: "Manual QA", price: 500, images: ["https://images.example.test/manual.jpg"] }] });
   assert.equal(manual.status, 200);
   assert.equal(manual.offer.hotels[0].price, 500);
+  assert.deepEqual(manual.offer.hotels[0].images, ["https://images.example.test/manual.jpg"]);
   const readClient = async (url, pdf = false) => {
     const response = await fetch(base + url, { headers: { cookie } });
     assert.equal(response.status, 200, url);
@@ -561,20 +581,26 @@ async function verifyPropertyRate(browser) {
   for (const name of names) assert(comparison.replace(/\s+/g, " ").includes(name), name);
   await page.evaluate(id => editOffer(id), id);
   const correction = waitSave("PUT");
-  const priceField = (await page.$$('.hotel-card input[placeholder="0.00"]'))[1];
-  await priceField.click({ clickCount: 3 });
+  const priceIndex = imageEnrichment ? 0 : 1;
+  const priceField = (await page.$$('.hotel-card input[placeholder="0.00"]'))[priceIndex];
+  await priceField.focus();
+  await page.keyboard.down("Control");
+  await page.keyboard.press("A");
+  await page.keyboard.up("Control");
   await priceField.type("750");
   await priceField.press("Tab");
   await page.evaluate(() => saveOffer());
   assert.equal((await correction).status(), 200);
   const { offer: corrected } = await read();
-  assert.equal(corrected.hotels[1].price, 750);
-  assert.equal(corrected.hotels[1].importedPrice.kind, "operator");
-  assert.equal(corrected.hotels[1].importedPrice.propertyBasis, "operator-eur");
-  assert.deepEqual([corrected.hotels[1].sourcePrice, corrected.hotels[1].sourceCurrency, corrected.hotels[1].exchangeRate], [750, "EUR", 1]);
-  assert.deepEqual(corrected.hotels[1].propertySourceIds, ["SRC-3"]);
-  assert.equal(corrected.hotels[1].smartImportIntakeId, intakeId);
+  assert.equal(corrected.hotels[priceIndex].price, 750);
+  assert.deepEqual(corrected.hotels.map(h => h.images), payload.hotels.map(h => h.images));
+  assert.equal(corrected.hotels[priceIndex].importedPrice.kind, "operator");
+  assert.equal(corrected.hotels[priceIndex].importedPrice.propertyBasis, "operator-eur");
+  assert.deepEqual([corrected.hotels[priceIndex].sourcePrice, corrected.hotels[priceIndex].sourceCurrency, corrected.hotels[priceIndex].exchangeRate], [750, "EUR", 1]);
+  assert.deepEqual(corrected.hotels[priceIndex].propertySourceIds, ["SRC-" + (priceIndex + 2)]);
+  assert.equal(corrected.hotels[priceIndex].smartImportIntakeId, intakeId);
   console.log("PASS Bucharest Review, operator Apply, Save, Reopen, Update, readback, HTML, selected PDF and comparison PDF");
+  return { id, photos, hotelId: corrected.hotels[0].id };
 }
 
 async function run() {
@@ -613,7 +639,7 @@ async function run() {
         assert.equal(mockGallerySearches.length, 0);
         process.env.SERPAPI_KEY = "local-fixture-key";
       }
-      await verifyPropertyRate(browser);
+      const imageOffer = await verifyPropertyRate(browser);
       if (imageEnrichment) {
         galleryQuotaExhausted = true;
         assert.deepEqual(await api.findHotelImagesWithSerpApi("Quota fixture", "Bucharest", 15, { candidates: true }), []);
@@ -626,6 +652,54 @@ async function run() {
         assert.equal(mockGallerySearches.length, 5);
         assert(options.every(hotel => hotel.imageCandidates.length && !hotel.images?.length));
         console.log("PASS missing key, quota 429, timeout isolation and one search for multiple checkout rooms");
+        const { id, photos, hotelId } = imageOffer;
+        fs.rmSync(path.join(temp, "HOTEL_PRINT_IMAGES"), { recursive: true, force: true });
+        assert.equal((await fetch(photos[0])).status, 200);
+        console.log("PASS approved image survived removal of the print cache");
+        await new Promise(resolve => {
+          listener.close(resolve);
+          listener.closeAllConnections();
+        });
+        listener = null;
+        restarted = spawn(process.execPath, [filename], { stdio: "inherit", env: { ...process.env, SERPAPI_KEY: "" } });
+        for (let attempts = 0; attempts < 60; attempts++) {
+          try { if ((await fetch(base + "/api/health")).ok) break; } catch {}
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        assert.equal((await fetch(photos[0])).status, 200);
+        console.log("PASS approved image survived server restart");
+        const detail = base + "/api/offers/" + id;
+        const selectedQuery = "?selectedHotelId=" + encodeURIComponent(hotelId);
+        assert((await (await fetch(detail + "/print" + selectedQuery)).text()).includes(photos[0]));
+        fs.unlinkSync(path.join(temp, "HOTEL_APPROVED_IMAGES", path.basename(new URL(photos[0]).pathname)));
+        assert.equal((await fetch(photos[0])).status, 404);
+        const candidates = await (await fetch(detail + "/hotel-persistence/" + hotelId + "/candidates", { headers: { cookie } })).json();
+        assert(candidates.candidates.some(candidate => candidate.status === "VERIFIED" && candidate.available === false));
+        const admin = await browser.newPage();
+        await admin.setCacheEnabled(false);
+        await admin.setRequestInterception(true);
+        admin.on("request", request => request.url().startsWith(base) ? request.continue() : request.abort());
+        admin.on("dialog", dialog => dialog.dismiss());
+        await admin.setCookie({ name: "aya_session", value: session, url: base });
+        await admin.goto(base + "/admin");
+        await admin.evaluate(offerId => editOffer(offerId), id);
+        const preview = '#hotelCards img[alt="Потвърдена снимка"]';
+        await admin.waitForSelector(preview, { timeout: 5000 });
+        await admin.$eval(preview, image => image.scrollIntoView({ block: "center" }));
+        await admin.waitForFunction(() => [...document.querySelectorAll("#hotelCards span:not([hidden])")].some(el =>
+          el.textContent === "Потвърдената снимка е недостъпна"));
+        const client = await (await fetch(base + "/api/offers/view/" + id)).text();
+        assert(!client.includes(photos[0]));
+        assert.match(client, /Няма потвърдена снимка|data-hotel-image-placeholder="true"/);
+        const print = await (await fetch(detail + "/print" + selectedQuery)).text();
+        assert(!print.includes(photos[0]));
+        assert.match(print, /Снимка за потвърждение/);
+        const pdf = await fetch(detail + "/pdf" + selectedQuery);
+        assert.equal(pdf.status, 200);
+        const pdfText = execFileSync("pdftotext", ["-", "-"], { input: Buffer.from(await pdf.arrayBuffer()), encoding: "utf8" });
+        assert.match(pdfText, /Снимка за потвърждение/);
+        console.log("PASS durable approved photo after cache eviction and process restart; missing asset placeholders");
+
       }
       return;
     }

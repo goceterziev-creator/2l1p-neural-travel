@@ -81,6 +81,12 @@ const SOURCE_EVIDENCE_DIR = process.env.SOURCE_EVIDENCE_DIR
 console.log("DB FILE:", DB_FILE);
 const PUBLIC_DIR = path.join(__dirname, "public");
 const HOTEL_PRINT_IMAGE_DIR = path.resolve(DATA_DIR, "HOTEL_PRINT_IMAGES");
+const HOTEL_APPROVED_IMAGE_DIR = path.resolve(DATA_DIR, "HOTEL_APPROVED_IMAGES");
+function hotelImageFile(filename) {
+  const approved = path.join(HOTEL_APPROVED_IMAGE_DIR, filename);
+  return fs.existsSync(approved) ? approved : path.join(HOTEL_PRINT_IMAGE_DIR, filename);
+}
+
 const GT63_CORE_DIR = path.join(__dirname, "gt63-core");
 const SMART_IMPORT_FIXTURE_DIR = path.join(__dirname, "test", "fixtures", "smart-import");
 const GT63_PRINT_IMAGE_DNS_TIMEOUT_MS = 1500;
@@ -128,7 +134,7 @@ app.use("/gt63-core", requireAuthPage, express.static(GT63_CORE_DIR));
 app.use(express.static(PUBLIC_DIR));
 app.get("/images/hotel-cache/:file", (req, res) => {
   if (!/^[a-f0-9]{64}\.jpg$/.test(req.params.file)) return res.sendStatus(404);
-  res.sendFile(path.join(HOTEL_PRINT_IMAGE_DIR, req.params.file), { maxAge: "30d" });
+  res.sendFile(hotelImageFile(req.params.file), { maxAge: "30d" });
 });
 
 ensureDb();
@@ -7393,7 +7399,7 @@ async function fetchGt63PrintImageForPdfUncached(rawUrl, printOrigin, redirectDe
     try {
       let filename;
       if (/^\/images\/hotel-cache\/[a-f0-9]{64}\.jpg$/.test(url.pathname)) {
-        filename = path.join(HOTEL_PRINT_IMAGE_DIR, path.basename(url.pathname));
+        filename = hotelImageFile(path.basename(url.pathname));
       } else {
         const imagesDir = path.resolve(PUBLIC_DIR, "images");
         filename = path.resolve(PUBLIC_DIR, `.${decodeURIComponent(url.pathname)}`);
@@ -7434,14 +7440,17 @@ async function fetchGt63PrintImageForPdfUncached(rawUrl, printOrigin, redirectDe
   }
 }
 
-async function resolveGt63HotelPrintImage(rawUrl) {
+async function resolveGt63HotelPrintImage(rawUrl, approved = false) {
   try {
     const url = new URL(rawUrl);
-    if (isGt63ApprovedLocalPrintImage(url, new URL(LIVE_BASE_URL).origin) &&
-        await fetchGt63PrintImageForPdf(rawUrl, new URL(LIVE_BASE_URL).origin)) return new URL(url.pathname, LIVE_BASE_URL).href;
+    if (isGt63ApprovedLocalPrintImage(url, new URL(LIVE_BASE_URL).origin)) {
+      const local = await fetchGt63PrintImageForPdfUncached(rawUrl, new URL(LIVE_BASE_URL).origin);
+      return local ? new URL(url.pathname, LIVE_BASE_URL).href : null;
+    }
   } catch { return null; }
   const filename = crypto.createHash("sha256").update(rawUrl).digest("hex") + ".jpg";
-  const cachedPath = path.join(HOTEL_PRINT_IMAGE_DIR, filename);
+  const imageDir = approved ? HOTEL_APPROVED_IMAGE_DIR : HOTEL_PRINT_IMAGE_DIR;
+  const cachedPath = approved ? path.join(imageDir, filename) : hotelImageFile(filename);
   const cachedUrl = new URL(`/images/hotel-cache/${filename}`, LIVE_BASE_URL).href;
   try {
     const stat = fs.statSync(cachedPath);
@@ -7452,8 +7461,12 @@ async function resolveGt63HotelPrintImage(rawUrl) {
   try {
     // Decode and store an ordinary JPEG, excluding SVG/HTML and oversized rasters.
     const body = await sharp(image.body, { limitInputPixels: 25000000 }).rotate().resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
-    fs.mkdirSync(HOTEL_PRINT_IMAGE_DIR, { recursive: true });
-    fs.writeFileSync(cachedPath, body);
+    fs.mkdirSync(imageDir, { recursive: true });
+    const output = path.join(imageDir, filename);
+    const pending = output + "." + crypto.randomUUID();
+    fs.writeFileSync(pending, body);
+    fs.renameSync(pending, output);
+    if (approved) return cachedUrl;
     const entries = fs.readdirSync(HOTEL_PRINT_IMAGE_DIR).filter(name => /^[a-f0-9]{64}\.jpg$/.test(name)).map(name => {
       const file = path.join(HOTEL_PRINT_IMAGE_DIR, name);
       const stat = fs.statSync(file);
@@ -7475,7 +7488,7 @@ async function resolveGt63HotelPrintImage(rawUrl) {
 
 async function localHotelGallery(hotel) {
   const urls = uniqueHotelImages(collectHotelImageAliases(hotel), 6);
-  const images = (await Promise.all(urls.map(resolveGt63HotelPrintImage))).filter(Boolean);
+  const images = (await Promise.all(urls.map(url => resolveGt63HotelPrintImage(url)))).filter(Boolean);
   const projected = { ...hotel, images };
   for (const key of ["imageUrls", "image", "imageUrl", "heroImage", "photo", "thumbnail", "gallery", "imageCandidates"]) {
     delete projected[key];
@@ -9363,6 +9376,27 @@ function bindSmartImportOfferPrices(body, db, req, previous) {
   });
 }
 
+function isSmartImportHotel(hotel) {
+  return Boolean(hotel?.smartImportIntakeId || hotel?.importedPrice?.intakeId ||
+    hotel?.importedPrice?.propertySourceId || hotel?.propertySourceIds?.length);
+}
+
+function preserveReviewedHotelImages(offer, previous) {
+  for (const hotel of offer.hotels) {
+    const old = safeArray(previous?.hotels).find(item => hotel.id && item.id === hotel.id) ||
+      safeArray(previous?.hotels).find(item => isSmartImportHotel(item) && item.name === hotel.name && item.address === hotel.address);
+    if (!isSmartImportHotel(hotel) && !isSmartImportHotel(old)) continue;
+    const sameSource = isSmartImportHotel(old) &&
+      old.smartImportIntakeId === hotel.smartImportIntakeId &&
+      old.importedPrice?.propertySourceId === hotel.importedPrice?.propertySourceId &&
+      old.name === hotel.name && old.address === hotel.address && old.room === hotel.room;
+    const retained = sameSource ? (old.images || []) : [];
+    if (hotel.images.some(url => !retained.includes(url))) throw routeError("Archived photo candidate required", 422);
+    hotel.images = retained;
+  }
+  return offer;
+}
+
 app.post("/api/offers", requireCapability("offers.create"), async (req, res) => {
   try {
     let response;
@@ -9370,7 +9404,7 @@ app.post("/api/offers", requireCapability("offers.create"), async (req, res) => 
       assertFlightDataConsistency(req.body);
       const offerBody = bindAppliedSmartImportIntake(req.body, db, req);
       const offer = bindHotelClassificationCorrections(
-        normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req)), null, req
+        preserveReviewedHotelImages(normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req))), null, req
       );
       assertClientStatusSafety(offer);
       offer.agencyId = getCurrentAgencyId(req);
@@ -9420,7 +9454,7 @@ app.put("/api/offers/:id", requireCapability("offers.update"), async (req, res) 
       assertFlightDataConsistency(req.body);
       const offerBody = bindAppliedSmartImportIntake(req.body, db, req, previous);
       const normalized = bindHotelClassificationCorrections(
-        normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req, previous)), previous, req
+        preserveReviewedHotelImages(normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req, previous)), previous), previous, req
       );
       const previousWarnings = uniqueWarnings(previous.validationWarnings).join("\n");
       const nextWarnings = uniqueWarnings(normalized.validationWarnings).join("\n");
@@ -9507,11 +9541,16 @@ function persistenceReplay(db, req, offer, operation, fingerprint) {
 }
 function archivedHotelImageCandidates(db, req, offer, hotelId) {
   const hotel = safeArray(offer.hotels).find(item => item.id === hotelId);
-  const intakeId = hotel?.smartImportIntakeId;
+  const intakeId = hotel?.smartImportIntakeId || hotel?.importedPrice?.intakeId;
   const intake = db.smartImportPriceEvidenceV1?.[intakeId];
   if (!intake || intake.agencyId !== getCurrentAgencyId(req)) return [];
   const archive = readVerifiedSmartImportArchive(intakeId, intake);
-  return hotelPersistence.archivedImageCandidates(hotel, archive?.payload);
+  return hotelPersistence.archivedImageCandidates({ ...hotel, smartImportIntakeId: intakeId }, archive?.payload).map(candidate => {
+    if (candidate.status !== "VERIFIED") return candidate;
+    const filename = smartImportArchiveDigest(candidate.imageUrl) + ".jpg";
+    const available = fs.existsSync(hotelImageFile(filename));
+    return { ...candidate, available, thumbnailUrl: available ? "/images/hotel-cache/" + filename : "" };
+  });
 }
 
 app.get("/api/offers/:id/hotel-persistence/:hotelId/candidates", requireCapability("offers.update"), (req, res) => {
@@ -9547,12 +9586,15 @@ for (const operation of ["identity", "images"]) {
       });
       if (response) return res.json(response);
       const args = { ...req.body, offer: snapshot };
-      if (operation === "images" && Array.isArray(args.candidates) && args.candidates.some(item => item?.candidateId)) {
+      const hotel = safeArray(snapshot.hotels).find(item => item.id === args.hotelId);
+      if (operation === "images" && (isSmartImportHotel(hotel) ||
+          (Array.isArray(args.candidates) && args.candidates.some(item => item?.candidateId)))) {
+        if (!Array.isArray(args.candidates)) throw routeError("Archived photo candidate required", 422);
         const archived = archivedHotelImageCandidates(readDb(), req, snapshot, args.hotelId);
         args.candidates = hotelPersistence.bindReviewedImageCandidates(args.candidates, archived, args.hotelId);
       }
       const plan = operation === "identity" ? hotelPersistence.prepareHotelIdentityPlan(args)
-        : await hotelPersistence.prepareHotelImagePlan(args, { uniqueImages: uniqueHotelImages, validateImage: resolveGt63HotelPrintImage });
+        : await hotelPersistence.prepareHotelImagePlan(args, { uniqueImages: uniqueHotelImages, validateImage: url => resolveGt63HotelPrintImage(url, isSmartImportHotel(hotel)) });
       await mutateDb(db => {
         const current = persistenceOffer(db, req);
         if (persistenceReplay(db, req, current, operation, fingerprint)) {
