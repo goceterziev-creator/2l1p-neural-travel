@@ -3,6 +3,7 @@
 // Pure plan helpers: routing and persistence are owned by server.js.
 // The caller must supply the existing uniqueHotelImages / image validation path.
 const crypto = require("node:crypto");
+const { isIP } = require("node:net");
 const { hotelImageCandidates } = require("../gt63-core/hotel-print-images");
 const { isDeepStrictEqual } = require("node:util");
 const issuedPlans = new WeakSet();
@@ -74,6 +75,88 @@ function imageOnlyCopy(offer, index, images) {
   return replaceHotels(offer, checkedHotels(offer).map((hotel, i) => i === index ? { ...hotel, images: images.slice() } : hotel));
 }
 
+function imagePropertyIdentity(hotel, destination = "") {
+  return JSON.stringify([hotel.name, hotel.address, destination || hotel.area].map(value =>
+    String(value || "").normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ")));
+}
+
+function publicCandidateUrl(value) {
+  if (typeof value !== "string" || value.length > 2048) return "";
+  try {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+        isIP(url.hostname.replace(/^\[|\]$/g, "")) || url.hostname === "localhost" ||
+        /\.(?:localhost|local|internal)$/i.test(url.hostname) ||
+        [...url.searchParams.keys()].some(key => /^(?:api.?key|key|token|access.?token)$/i.test(key))) return "";
+    return url.href;
+  } catch { return ""; }
+}
+
+function imageSearchCandidates(results, limit, secret = "") {
+  const seen = new Set();
+  const safe = value => typeof value === "string" && (!secret || !value.includes(secret));
+  const text = value => safe(value) ? value.trim().slice(0, 300) : "";
+  const url = value => {
+    if (!safe(value)) return "";
+    const parsed = publicCandidateUrl(value);
+    try { return secret && decodeURIComponent(parsed).includes(secret) ? "" : parsed; }
+    catch { return ""; }
+  };
+  return (Array.isArray(results) ? results : []).flatMap(item => {
+    if (!item || typeof item !== "object") return [];
+    const imageUrl = url(item.original);
+    const thumbnailUrl = url(item.thumbnail);
+    const sourcePage = url(item.link);
+    const dedupeKey = url(item.original) || thumbnailUrl;
+    if (!dedupeKey || seen.has(dedupeKey)) return [];
+    seen.add(dedupeKey);
+    const identifiers = Object.fromEntries(Object.entries(item).filter(([key, value]) =>
+      safe(key) && (key === "position" || /(^id$|_id$|Id$)/.test(key)) &&
+      (Number.isFinite(value) || safe(value))).map(([key, value]) => [key, typeof value === "string" ? text(value) : value]));
+    return [{ id: crypto.createHash("sha256").update(dedupeKey).digest("hex"), imageUrl, thumbnailUrl,
+      sourcePage, source: text(item.source), title: text(item.title), identifiers,
+      status: imageUrl && sourcePage ? "CANDIDATE" : "REJECTED" }];
+  }).slice(0, limit);
+}
+
+function archiveHotelOptions(hotel, payload) {
+  const key = value => String(value || "").normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ");
+  const name = key(hotel?.name);
+  const address = key(hotel?.address);
+  if (!name) return [];
+  return (payload?.offerHotelOptions || []).filter(option =>
+    (option.propertyRate || option.checkoutSourceId) && key(option.name) === name &&
+    (!address || !key(option.address) || key(option.address) === address));
+}
+
+function archivedImageCandidates(hotel, payload) {
+  if (!hotel || payload?.intakeId !== hotel.smartImportIntakeId || !Array.isArray(payload.offerHotelOptions)) return [];
+  const ids = new Set([hotel.importedPrice?.propertySourceId, hotel.importedPrice?.sourceId,
+    ...(hotel.classificationProvenance?.sourceIds || [])].filter(Boolean));
+  const matches = archiveHotelOptions(hotel, payload).filter(option =>
+    imagePropertyIdentity(hotel, "bound") === imagePropertyIdentity(option, "bound") &&
+    hotel.room === option.room && (hotel.ratePlan || "") === (option.ratePlan || ""));
+  const options = ids.size ? matches.filter(option => ids.has(option.propertyRate?.sourceId || option.checkoutSourceId)) : matches;
+  if (options.length !== 1) return [];
+  return (options[0].imageCandidates || []).map(candidate => {
+    const imageHash = candidate.imageUrl && crypto.createHash("sha256").update(candidate.imageUrl).digest("hex");
+    return (hotel.images || []).some(url => url.endsWith("/images/hotel-cache/" + imageHash + ".jpg"))
+      ? { ...candidate, status: "VERIFIED" } : candidate;
+  });
+}
+
+function bindReviewedImageCandidates(candidates, archived, hotelId) {
+  const allowedSubjects = ["exterior", "common", "interior", "room"];
+  if (new Set(candidates.map(item => item?.candidateId)).size !== candidates.length) reject("Duplicate image candidates", 422);
+  return candidates.map(item => {
+    const source = archived.find(candidate => candidate.id === item?.candidateId && candidate.status === "CANDIDATE");
+    if (!source || item.hotelId !== hotelId || !allowedSubjects.includes(item.subject)) {
+      reject("Candidate, hotel and photo subject must match the verified intake", 422);
+    }
+    return { hotelId, url: source.imageUrl, source: "hotel-lookup", candidateId: source.id, subject: item.subject };
+  });
+}
+
 async function prepareHotelImagePlan({ offer, offerId, hotelId, expectedVersion,
   candidates, confirmedHotelIdentity = false }, { uniqueImages, validateImage }) {
   const selected = target(offer, offerId, hotelId);
@@ -86,8 +169,9 @@ async function prepareHotelImagePlan({ offer, offerId, hotelId, expectedVersion,
       reject("Candidate must belong to this hotel; PDF/fallback output is not evidence", 422);
     }
     const accepted = uniqueImages([candidate.url], 1);
-    if (accepted.length !== 1 || !(await validateImage(accepted[0]))) reject("Image validation failed", 422);
-    urls.push(accepted[0]);
+    const resolved = accepted.length === 1 && await validateImage(accepted[0]);
+    if (!resolved || (candidate.candidateId && typeof resolved !== "string")) reject("Image validation failed", 422);
+    urls.push(candidate.candidateId ? resolved : accepted[0]);
   }
   // No replacement of existing images or arbitrary normalization of other fields.
   const existing = Array.isArray(selected.hotel.images) ? selected.hotel.images : [];
@@ -115,13 +199,13 @@ function applyHotelImagePlan(currentOffer, plan) {
 
 // Proposed render-time projection only. Do not rewrite a saved proposal snapshot
 // merely to expose explicitly persisted images. No name/index matching is allowed.
-function projectPersistedHotelImages(input, offer) {
+function projectPersistedHotelImages(input, offer, { canonicalOnly = false } = {}) {
   const copy = JSON.parse(JSON.stringify(input));
   const project = hotel => {
     const matches = (offer.hotels || []).filter(saved => hotel?.id && saved.id === hotel.id);
-    if (matches.length !== 1) return hotel;
-    const images = hotelImageCandidates({ images: matches[0].images });
-    if (!images.length) return hotel;
+    if (!canonicalOnly && matches.length !== 1) return hotel;
+    const images = matches.length === 1 ? hotelImageCandidates({ images: matches[0].images }) : [];
+    if (!canonicalOnly && !images.length) return hotel;
     const next = { ...hotel, images };
     for (const key of ["imageUrls", "image", "imageUrl", "heroImage", "photo", "thumbnail", "gallery"]) delete next[key];
     return next;
@@ -131,4 +215,4 @@ function projectPersistedHotelImages(input, offer) {
   return copy;
 }
 
-module.exports = { prepareHotelIdentityPlan, applyHotelIdentityPlan, hotelImageOfferVersion: version, prepareHotelImagePlan, applyHotelImagePlan, projectPersistedHotelImages };
+module.exports = { prepareHotelIdentityPlan, applyHotelIdentityPlan, hotelImageOfferVersion: version, prepareHotelImagePlan, applyHotelImagePlan, projectPersistedHotelImages, imagePropertyIdentity, imageSearchCandidates, archiveHotelOptions, archivedImageCandidates, bindReviewedImageCandidates };

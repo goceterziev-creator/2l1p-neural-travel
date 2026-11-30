@@ -81,6 +81,12 @@ const SOURCE_EVIDENCE_DIR = process.env.SOURCE_EVIDENCE_DIR
 console.log("DB FILE:", DB_FILE);
 const PUBLIC_DIR = path.join(__dirname, "public");
 const HOTEL_PRINT_IMAGE_DIR = path.resolve(DATA_DIR, "HOTEL_PRINT_IMAGES");
+const HOTEL_APPROVED_IMAGE_DIR = path.resolve(DATA_DIR, "HOTEL_APPROVED_IMAGES");
+function hotelImageFile(filename) {
+  const approved = path.join(HOTEL_APPROVED_IMAGE_DIR, filename);
+  return fs.existsSync(approved) ? approved : path.join(HOTEL_PRINT_IMAGE_DIR, filename);
+}
+
 const GT63_CORE_DIR = path.join(__dirname, "gt63-core");
 const SMART_IMPORT_FIXTURE_DIR = path.join(__dirname, "test", "fixtures", "smart-import");
 const GT63_PRINT_IMAGE_DNS_TIMEOUT_MS = 1500;
@@ -128,7 +134,7 @@ app.use("/gt63-core", requireAuthPage, express.static(GT63_CORE_DIR));
 app.use(express.static(PUBLIC_DIR));
 app.get("/images/hotel-cache/:file", (req, res) => {
   if (!/^[a-f0-9]{64}\.jpg$/.test(req.params.file)) return res.sendStatus(404);
-  res.sendFile(path.join(HOTEL_PRINT_IMAGE_DIR, req.params.file), { maxAge: "30d" });
+  res.sendFile(hotelImageFile(req.params.file), { maxAge: "30d" });
 });
 
 ensureDb();
@@ -1287,7 +1293,8 @@ function clientProposalProjection(offer, options = {}, forPrint = false) {
   const raw = offer.proposalInput != null ? normalizeProposalInputForOffer(offer.proposalInput)
     : forPrint ? buildLegacyOfferPrintInput(offer) : null;
   if (!raw || (!forPrint && !offer.proposalTemplate?.selected)) return null;
-  const input = hotelOccupancyQa.applyToInput(raw, offer);
+  const input = hotelOccupancyQa.applyToInput(options.imagesPrepared ? raw :
+    hotelPersistence.projectPersistedHotelImages(raw, offer, { canonicalOnly: !!offer.proposalInput }), offer);
   if (!forPrint && options.selectedHotelId) {
     const choices = input.hotelOptions?.length ? input.hotelOptions : (input.hotel ? [input.hotel] : []);
     if (choices.some((hotel, index) => presentationViewModel.hotelIdentity(hotel, index) === options.selectedHotelId)) {
@@ -6100,7 +6107,7 @@ async function callVisionJson({ imageBuffer, mimeType, prompt }) {
   return extractJsonObject(outputText);
 }
 
-async function findHotelImagesWithSerpApi(hotelName = "", destination = "", limit = 3) {
+async function findHotelImagesWithSerpApi(hotelName = "", destination = "", limit = 3, { candidates = false } = {}) {
   const apiKey = process.env.SERPAPI_KEY;
   const name = String(hotelName || "").trim();
   if (!apiKey || !name) return [];
@@ -6118,7 +6125,8 @@ async function findHotelImagesWithSerpApi(hotelName = "", destination = "", limi
 
     const fetchOptions = {};
     if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-      fetchOptions.signal = AbortSignal.timeout(8000);
+      fetchOptions.signal = AbortSignal.timeout(candidates ? 30000 : 8000);
+      if (candidates) fetchOptions.redirect = "error";
     }
 
     const response = await fetch(url, fetchOptions);
@@ -6128,11 +6136,12 @@ async function findHotelImagesWithSerpApi(hotelName = "", destination = "", limi
     }
 
     const data = await response.json();
-    const candidates = safeArray(data?.images_results)
+    if (candidates) return hotelPersistence.imageSearchCandidates(data?.images_results, limit, apiKey);
+    const urls = safeArray(data?.images_results)
       .flatMap((item) => [item?.original, item?.thumbnail])
       .filter((src) => typeof src === "string" && /^https?:\/\//i.test(src));
 
-    return uniqueHotelImages(candidates, limit);
+    return uniqueHotelImages(urls, limit);
   } catch (error) {
     console.warn("SerpAPI hotel image lookup skipped:", error.message);
     return [];
@@ -7390,7 +7399,7 @@ async function fetchGt63PrintImageForPdfUncached(rawUrl, printOrigin, redirectDe
     try {
       let filename;
       if (/^\/images\/hotel-cache\/[a-f0-9]{64}\.jpg$/.test(url.pathname)) {
-        filename = path.join(HOTEL_PRINT_IMAGE_DIR, path.basename(url.pathname));
+        filename = hotelImageFile(path.basename(url.pathname));
       } else {
         const imagesDir = path.resolve(PUBLIC_DIR, "images");
         filename = path.resolve(PUBLIC_DIR, `.${decodeURIComponent(url.pathname)}`);
@@ -7431,9 +7440,17 @@ async function fetchGt63PrintImageForPdfUncached(rawUrl, printOrigin, redirectDe
   }
 }
 
-async function resolveGt63HotelPrintImage(rawUrl) {
+async function resolveGt63HotelPrintImage(rawUrl, approved = false) {
+  try {
+    const url = new URL(rawUrl);
+    if (isGt63ApprovedLocalPrintImage(url, new URL(LIVE_BASE_URL).origin)) {
+      const local = await fetchGt63PrintImageForPdfUncached(rawUrl, new URL(LIVE_BASE_URL).origin);
+      return local ? new URL(url.pathname, LIVE_BASE_URL).href : null;
+    }
+  } catch { return null; }
   const filename = crypto.createHash("sha256").update(rawUrl).digest("hex") + ".jpg";
-  const cachedPath = path.join(HOTEL_PRINT_IMAGE_DIR, filename);
+  const imageDir = approved ? HOTEL_APPROVED_IMAGE_DIR : HOTEL_PRINT_IMAGE_DIR;
+  const cachedPath = approved ? path.join(imageDir, filename) : hotelImageFile(filename);
   const cachedUrl = new URL(`/images/hotel-cache/${filename}`, LIVE_BASE_URL).href;
   try {
     const stat = fs.statSync(cachedPath);
@@ -7444,8 +7461,12 @@ async function resolveGt63HotelPrintImage(rawUrl) {
   try {
     // Decode and store an ordinary JPEG, excluding SVG/HTML and oversized rasters.
     const body = await sharp(image.body, { limitInputPixels: 25000000 }).rotate().resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
-    fs.mkdirSync(HOTEL_PRINT_IMAGE_DIR, { recursive: true });
-    fs.writeFileSync(cachedPath, body);
+    fs.mkdirSync(imageDir, { recursive: true });
+    const output = path.join(imageDir, filename);
+    const pending = output + "." + crypto.randomUUID();
+    fs.writeFileSync(pending, body);
+    fs.renameSync(pending, output);
+    if (approved) return cachedUrl;
     const entries = fs.readdirSync(HOTEL_PRINT_IMAGE_DIR).filter(name => /^[a-f0-9]{64}\.jpg$/.test(name)).map(name => {
       const file = path.join(HOTEL_PRINT_IMAGE_DIR, name);
       const stat = fs.statSync(file);
@@ -7465,8 +7486,27 @@ async function resolveGt63HotelPrintImage(rawUrl) {
   }
 }
 
+async function localHotelGallery(hotel) {
+  const urls = uniqueHotelImages(collectHotelImageAliases(hotel), 6);
+  const images = (await Promise.all(urls.map(url => resolveGt63HotelPrintImage(url)))).filter(Boolean);
+  const projected = { ...hotel, images };
+  for (const key of ["imageUrls", "image", "imageUrl", "heroImage", "photo", "thumbnail", "gallery", "imageCandidates"]) {
+    delete projected[key];
+  }
+  return projected;
+}
+
 async function renderOfferHtml(offer, options = {}) {
   offer = clientBaggageProjection(offerWithResolvedFlightDates(offer));
+  const hotelsForClient = await Promise.all(getHotels(offer).map(localHotelGallery));
+  const proposal = offer.proposalInput;
+  if (proposal) {
+    const projected = hotelPersistence.projectPersistedHotelImages(proposal, { hotels: hotelsForClient }, { canonicalOnly: true });
+    const hotelOptions = await Promise.all(safeArray(projected.hotelOptions).map(localHotelGallery));
+    offer = { ...offer, proposalInput: { ...projected, hotelOptions,
+      hotel: projected.hotel ? await localHotelGallery(projected.hotel) : null } };
+  }
+  offer = { ...offer, hotels: hotelsForClient, hotelOptions: hotelsForClient };
   const registryHtml = renderGt63RegistryOfferHtml(offer, options);
   if (registryHtml) return registryHtml;
 
@@ -7900,9 +7940,8 @@ async function renderOfferHtml(offer, options = {}) {
     ? "\u0425\u043e\u0442\u0435\u043b\u0441\u043a\u0438 \u043e\u043f\u0446\u0438\u0438"
     : "\u0418\u0437\u0431\u0440\u0430\u043d\u0438\u044f\u0442 \u0445\u043e\u0442\u0435\u043b";
   const destinationImageKey = destinationKey(offer.destination);
-  const resolvedDestinationImage =
-    autoImages[destinationImageKey] ||
-    await findDestinationImageWithSerpApi(displayDestination(offer.destination) || offer.destination);
+  const resolvedDestinationImage = autoImages[destinationImageKey] ||
+    await resolveGt63HotelPrintImage(await findDestinationImageWithSerpApi(displayDestination(offer.destination) || offer.destination));
   const heroImage =
     resolvedDestinationImage ||
     offer.destinationImage ||
@@ -7974,37 +8013,11 @@ async function renderOfferHtml(offer, options = {}) {
     `;
   }).join("");
 
-  const hotelsWithImages = await Promise.all(hotels.map(async (hotel) => {
+  const hotelsWithImages = hotels.map(hotel => {
     const verifiedImage = verifiedHotelImagePath(hotel.name, destinationName);
-    const existingImages = uniqueHotelImages([...(hotel.images || []), ...(verifiedImage ? [new URL(verifiedImage, LIVE_BASE_URL).href] : [])], 6);
-    if (existingImages.length >= 3 || !hotel.name || hotel.importedPrice?.propertySourceId) {
-      return { ...hotel, images: existingImages };
-    }
-
-    const resolvedImages = await findHotelImagesWithSerpApi(
-      hotel.name,
-      hotel.area || destinationName,
-      6
-    );
-    const mergedImages = existingImages.slice();
-    const usedKeys = new Set(existingImages.flatMap((image) => {
-      const key = hotelImageKey(image);
-      const sceneKey = hotelImageSceneKey(image);
-      return [key, sceneKey ? `scene:${sceneKey}` : ""].filter(Boolean);
-    }));
-
-    for (const image of resolvedImages) {
-      const key = hotelImageKey(image);
-      const sceneKey = hotelImageSceneKey(image);
-      if (!key || usedKeys.has(key) || (sceneKey && usedKeys.has(`scene:${sceneKey}`))) continue;
-      mergedImages.push(image);
-      usedKeys.add(key);
-      if (sceneKey) usedKeys.add(`scene:${sceneKey}`);
-      if (mergedImages.length >= 3) break;
-    }
-
-    return { ...hotel, images: mergedImages };
-  }));
+    return { ...hotel, images: uniqueHotelImages([...(hotel.images || []),
+      ...(verifiedImage ? [new URL(verifiedImage, LIVE_BASE_URL).href] : [])], 6) };
+  });
   const selectedHotelIndex = hotelsWithImages.findIndex((hotel) => Boolean(hotel.selected));
   const printSelectionInput = offer.proposalInput != null ? normalizeProposalInputForOffer(offer.proposalInput) : buildLegacyOfferPrintInput(offer);
   const printSelectionHotels = printSelectionInput?.hotelOptions || [];
@@ -8056,20 +8069,7 @@ async function renderOfferHtml(offer, options = {}) {
     const providedImages = safeArray(hotel.images).filter(Boolean);
     const directImage = cleanText(hotel.image || hotel.imageUrl || hotel.photo || hotel.thumbnail);
     const primaryImages = providedImages.length ? providedImages : [directImage].filter(Boolean);
-    let images = arrangeHotelGalleryImages(primaryImages, 3, usedRenderedHotelImageKeys);
-
-    if (images.length < 3 && hotel.name && !hotel.importedPrice?.propertySourceId) {
-      const extraImages = await findHotelImagesWithSerpApi(
-        hotel.name,
-        hotel.area || destinationName,
-        9
-      );
-      images = [
-        ...images,
-        ...arrangeHotelGalleryImages(extraImages, 3 - images.length, usedRenderedHotelImageKeys)
-      ];
-    }
-
+    const images = arrangeHotelGalleryImages(primaryImages, 3, usedRenderedHotelImageKeys);
     hotelGalleries.push(images);
   }
 
@@ -8105,7 +8105,7 @@ async function renderOfferHtml(offer, options = {}) {
           <div class="hotel-images">
             ${images.map((src) => `<img src="${escapeAttr(src)}" alt="${escapeAttr(cleanText(hotel.name || "Хотел"))}" onerror="this.closest('.hotel-images').classList.add('has-missing-image'); this.remove();" />`).join("")}
           </div>
-        ` : '<p class="quiet-note">Няма потвърдена снимка на това настаняване.</p>'}
+        ` : '<p class="quiet-note hotel-photo-placeholder">Няма потвърдена снимка на това настаняване.</p>'}
         <div class="hotel-option-body">
 
         <div class="card-kicker">Настаняване</div>
@@ -8436,6 +8436,13 @@ h1 {
 }
 .hotel-option-card.selected p {
   color: #e5e7eb;
+}
+.hotel-option-card.selected .hotel-photo-placeholder {
+  color: #f8fafc;
+  background: #1e293b;
+}
+.hotel-option-card.selected .hotel-photo-placeholder::before {
+  color: #fde68a;
 }
 .hotel-option-card.selected .option-badge {
   background: #fef3c7;
@@ -9369,6 +9376,39 @@ function bindSmartImportOfferPrices(body, db, req, previous) {
   });
 }
 
+function isSmartImportHotel(hotel) {
+  return Boolean(hotel?.smartImportIntakeId || hotel?.importedPrice?.intakeId ||
+    hotel?.importedPrice?.propertySourceId || hotel?.propertySourceIds?.length);
+}
+
+function imageAuthorityArchive(db, req, intakeId) {
+  const intake = db.smartImportPriceEvidenceV1?.[intakeId];
+  return intake?.agencyId === getCurrentAgencyId(req) && intake ? readVerifiedSmartImportArchive(intakeId, intake)?.payload : null;
+}
+
+function preserveReviewedHotelImages(offer, previous, db, req) {
+  const intakeId = offer.smartImportIntakeId || previous?.smartImportIntakeId;
+  const archive = intakeId ? imageAuthorityArchive(db, req, intakeId) : null;
+  for (const hotel of offer.hotels) {
+    const old = safeArray(previous?.hotels).find(item => hotel.id && item.id === hotel.id) ||
+      safeArray(previous?.hotels).find(item => isSmartImportHotel(item) && item.name === hotel.name && item.address === hotel.address);
+    const belongs = hotelPersistence.archiveHotelOptions(hotel, archive).length > 0;
+    if (!belongs && !isSmartImportHotel(hotel) && !isSmartImportHotel(old)) continue;
+    if (belongs) {
+      hotel.smartImportIntakeId = intakeId;
+      hotel.id = old?.id || hotel.id || crypto.randomUUID();
+    }
+    const sameSource = isSmartImportHotel(old) &&
+      old.smartImportIntakeId === hotel.smartImportIntakeId &&
+      old.importedPrice?.propertySourceId === hotel.importedPrice?.propertySourceId &&
+      old.name === hotel.name && old.address === hotel.address && old.room === hotel.room;
+    const retained = sameSource ? (old.images || []) : [];
+    if (hotel.images.some(url => !retained.includes(url))) throw routeError("Archived photo candidate required", 422);
+    hotel.images = retained;
+  }
+  return offer;
+}
+
 app.post("/api/offers", requireCapability("offers.create"), async (req, res) => {
   try {
     let response;
@@ -9376,7 +9416,7 @@ app.post("/api/offers", requireCapability("offers.create"), async (req, res) => 
       assertFlightDataConsistency(req.body);
       const offerBody = bindAppliedSmartImportIntake(req.body, db, req);
       const offer = bindHotelClassificationCorrections(
-        normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req)), null, req
+        preserveReviewedHotelImages(normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req)), null, db, req), null, req
       );
       assertClientStatusSafety(offer);
       offer.agencyId = getCurrentAgencyId(req);
@@ -9426,7 +9466,7 @@ app.put("/api/offers/:id", requireCapability("offers.update"), async (req, res) 
       assertFlightDataConsistency(req.body);
       const offerBody = bindAppliedSmartImportIntake(req.body, db, req, previous);
       const normalized = bindHotelClassificationCorrections(
-        normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req, previous)), previous, req
+        preserveReviewedHotelImages(normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req, previous)), previous, db, req), previous, req
       );
       const previousWarnings = uniqueWarnings(previous.validationWarnings).join("\n");
       const nextWarnings = uniqueWarnings(normalized.validationWarnings).join("\n");
@@ -9511,6 +9551,30 @@ function persistenceReplay(db, req, offer, operation, fingerprint) {
     receipt.metadata.resultVersion !== offerRecordVersion(offer)) throw persistenceConflict();
   return true;
 }
+function archivedHotelImageCandidates(db, req, offer, hotelId) {
+  const hotel = safeArray(offer.hotels).find(item => item.id === hotelId);
+  const intakeId = hotel?.smartImportIntakeId || hotel?.importedPrice?.intakeId || offer.smartImportIntakeId;
+  const archive = intakeId ? imageAuthorityArchive(db, req, intakeId) : null;
+  return hotelPersistence.archivedImageCandidates({ ...hotel, smartImportIntakeId: intakeId }, archive).map(candidate => {
+    if (candidate.status !== "VERIFIED") return candidate;
+    const filename = smartImportArchiveDigest(candidate.imageUrl) + ".jpg";
+    const available = fs.existsSync(hotelImageFile(filename));
+    return { ...candidate, available, thumbnailUrl: available ? "/images/hotel-cache/" + filename : "" };
+  });
+}
+
+app.get("/api/offers/:id/hotel-persistence/:hotelId/candidates", requireCapability("offers.update"), (req, res) => {
+  try {
+    const db = readDb();
+    const offer = persistenceOffer(db, req);
+    res.set("Cache-Control", "private, no-store").json({
+      candidates: archivedHotelImageCandidates(db, req, offer, req.params.hotelId)
+    });
+  } catch (error) {
+    res.status(error.status || 500).json({ error: "Hotel image candidates unavailable" });
+  }
+});
+
 for (const operation of ["identity", "images"]) {
   app.post(`/api/offers/:id/hotel-persistence/${operation}`, requireCapability("offers.update"), async (req, res) => {
     try {
@@ -9532,8 +9596,21 @@ for (const operation of ["identity", "images"]) {
       });
       if (response) return res.json(response);
       const args = { ...req.body, offer: snapshot };
+      const hotel = safeArray(snapshot.hotels).find(item => item.id === args.hotelId);
+      const archive = operation === "images" && snapshot.smartImportIntakeId
+        ? imageAuthorityArchive(readDb(), req, snapshot.smartImportIntakeId) : null;
+      if (operation === "images" && snapshot.smartImportIntakeId && !archive) {
+        throw routeError("Verified image authority archive required", 422);
+      }
+      const imported = isSmartImportHotel(hotel) || hotelPersistence.archiveHotelOptions(hotel, archive).length > 0;
+      if (operation === "images" && (imported ||
+          (Array.isArray(args.candidates) && args.candidates.some(item => item?.candidateId)))) {
+        if (!Array.isArray(args.candidates)) throw routeError("Archived photo candidate required", 422);
+        const archived = archivedHotelImageCandidates(readDb(), req, snapshot, args.hotelId);
+        args.candidates = hotelPersistence.bindReviewedImageCandidates(args.candidates, archived, args.hotelId);
+      }
       const plan = operation === "identity" ? hotelPersistence.prepareHotelIdentityPlan(args)
-        : await hotelPersistence.prepareHotelImagePlan(args, { uniqueImages: uniqueHotelImages, validateImage: resolveGt63HotelPrintImage });
+        : await hotelPersistence.prepareHotelImagePlan(args, { uniqueImages: uniqueHotelImages, validateImage: url => resolveGt63HotelPrintImage(url, imported) });
       await mutateDb(db => {
         const current = persistenceOffer(db, req);
         if (persistenceReplay(db, req, current, operation, fingerprint)) {
@@ -9549,7 +9626,10 @@ for (const operation of ["identity", "images"]) {
         db.offers[db.offers.indexOf(current)] = updated;
         appendAuditEvent(db, req, { type: "hotel_persistence_applied", category: "offer", entityType: "offer",
           entityId: updated.id, offerId: updated.id, metadata: { operation, operationId: req.body.operationId,
-            requestHash: fingerprint, resultVersion, hotelId: operation === "images" ? req.body.hotelId : null } });
+            requestHash: fingerprint, resultVersion, hotelId: operation === "images" ? req.body.hotelId : null,
+            ...(operation === "images" && args.candidates.some(item => item.candidateId) ? {
+              verifiedImages: args.candidates.map(({ candidateId, subject }) => ({ candidateId, subject }))
+            } : {}) } });
         response = { success: true, changed: true, offer: updated, offerVersion: resultVersion };
         return db;
       });
@@ -9784,10 +9864,9 @@ app.get("/api/offers/:id/print", async (req, res) => {
     const prepared = await prepareHotelPrintImages(input, printOptions, {
       origin: LIVE_BASE_URL,
       resolveImage: resolveGt63HotelPrintImage,
-      findImages: (name, destination, limit) => getHotels(offer).some(hotel =>
-        hotel.importedPrice?.propertySourceId && hotel.name === name) ? [] : findHotelImagesWithSerpApi(name, destination, limit)
+      findImages: () => []
     });
-    const html = renderGt63PrintOfferHtml({ ...offer, proposalInput: prepared }, { ...printOptions, enforceHotelCoverage: true });
+    const html = renderGt63PrintOfferHtml({ ...offer, proposalInput: prepared }, { ...printOptions, enforceHotelCoverage: true, imagesPrepared: true });
     res.setHeader("Content-Type", "text/html; charset=UTF-8");
     res.send(html);
   } catch (error) {
@@ -11916,14 +11995,22 @@ function buildHotelGeminiHints(hotel = {}) {
   };
 }
 
-async function buildSmartImportHotelOption(hotel = {}, parsed = {}, destination = "", index = 0, smartVision = null) {
+async function buildSmartImportHotelOption(hotel = {}, parsed = {}, destination = "", index = 0, smartVision = null, imageSearches = null) {
   const option = enrichHotelImportFallbacks(hotel, parsed, destination || "");
-  const imageUrls = hotel.propertyRate ? [] : await findHotelImagesWithSerpApi(
-    option.name,
-    option.area || destination || "",
-    3
-  );
   const existingImages = collectHotelImageAliases(option);
+  const area = option.area || destination || "";
+  let imageUrls = [];
+  if (imageSearches) {
+    const identity = hotelPersistence.imagePropertyIdentity(option, destination);
+    if (option.name && !existingImages.length) {
+      if (!imageSearches.has(identity)) {
+        imageSearches.set(identity, findHotelImagesWithSerpApi(option.name, area, 15, { candidates: true }));
+      }
+      option.imageCandidates = await imageSearches.get(identity);
+    }
+  } else if (!hotel.propertyRate) {
+    imageUrls = await findHotelImagesWithSerpApi(option.name, area, 3);
+  }
   const mergedImages = uniqueHotelImages([...imageUrls, ...existingImages], 3);
   if (mergedImages.length) {
     option.images = mergedImages;
@@ -12043,6 +12130,7 @@ Read occupancy, nights and stayDates from the checkout reservation summary for t
   const linkTools = require("./server/hotel-import-link");
   const linked = linkTools.attachHotelImportLinks(rawParsedHotels, [...safeArray(hotelLinks),hotelLink].filter(Boolean));
   const grouped = smartSources ? groupSmartHotelScreenshots(linked.records) : groupHotelScreenshots(linked.records);
+  const imageSearches = smartSources ? new Map() : null;
   const hotelOptions = await Promise.all(grouped.hotels.map((parsed, index) => buildSmartImportHotelOption(
     { ...normalizeHotelTextToBulgarian(parsed), ...(smartSources ? {
       price: parsed.price, currency: parsed.currency, occupancy: parsed.occupancy,
@@ -12050,7 +12138,7 @@ Read occupancy, nights and stayDates from the checkout reservation summary for t
       ...(parsed.propertyRate ? { propertyRate: parsed.propertyRate, stars: "" } : { checkoutSourceId: parsed.sourceId }),
       address: parsed.address, ratePlan: parsed.ratePlan, stayDates: parsed.stayDates,
       propertySourceIds: parsed.propertySourceIds, transferOnRequest: parsed.transferOnRequest, ...hotelBookingConditions(parsed)
-    } : {}) }, parsed, destination || "", index, smartVision
+    } : {}) }, parsed, destination || "", index, smartVision, imageSearches
   )));
   const hotel = hotelOptions[0] || (smartSources ? {} : await buildSmartImportHotelOption(
     mergeImportedHotelRecords(parsedHotels),
