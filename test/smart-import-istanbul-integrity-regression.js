@@ -14,6 +14,7 @@ const { smartHotelRecord, groupSmartHotelScreenshots, hotelBookingConditions } =
 const propertyFixture = require("./fixtures/smart-import/bucharest-property-rate.json");
 const propertyFiles = ["booking-bucharest.jpg", ...Object.keys(propertyFixture)];
 const propertyMode = process.argv.includes("--property-rate");
+const imageEnrichment = propertyMode && process.argv.includes("--image-enrichment");
 const propertyFx = propertyMode && process.argv.includes("--property-fx");
 const sourceDir = process.env.AYA_BUCHAREST_SOURCE_DIR;
 
@@ -200,7 +201,7 @@ harness._compile(fs.readFileSync(filename, "utf8") + `
   };
   module.exports.istanbulQa = { classifySmartImportSource, app, buildLegacyOfferPrintInput, renderGt63RegistryOfferHtml, renderOfferHtml,
     enrichHotelImportFallbacks, bindAppliedSmartImportIntake, bindHotelClassificationCorrections,
-    visionCallCount: () => syntheticVisionCalls };
+    findHotelImagesWithSerpApi, buildSmartImportHotelOption, visionCallCount: () => syntheticVisionCalls };
 `, filename);
 
 function verifyPropertyConflicts() {
@@ -224,8 +225,57 @@ function verifyPropertyConflicts() {
   console.log("PASS property conflicts, distinct rates/rooms and duplicates");
 }
 
+const mockGalleryHost = "https://images.example.test";
+const mockGalleryUrl = i => mockGalleryHost + "/photo-" + i + ".jpg";
+const mockGallerySearches = [];
+const mockGalleryDownloads = [];
+let galleryQuotaExhausted = false;
+async function mockHotelImageNetwork() {
+  const images = await Promise.all([101, 123, 145].map(width => require("sharp")({
+    create: { width, height: 77, channels: 3, background: "navy" }
+  }).jpeg().toBuffer()));
+  process.env.GT63_PRINT_IMAGE_DNS_FIXTURES = JSON.stringify({ "images.example.test": ["8.8.8.8"] });
+  const realFetch = global.fetch;
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.origin === "https://serpapi.com") {
+      const query = url.searchParams.get("q");
+      if (!query?.endsWith("hotel exterior room")) return Response.json({ images_results: [] });
+      mockGallerySearches.push(query);
+      assert.equal(options.redirect, "error");
+      assert(options.signal);
+      if (galleryQuotaExhausted) return new Response(null, { status: 429 });
+      if (query.includes("Best Residence")) throw new DOMException("fixture", "TimeoutError");
+      const index = query.includes("Floreasca") ? 2 : 0;
+      const relevant = { original: mockGalleryUrl(index), thumbnail: mockGalleryUrl(index),
+        link: "https://source.example.test/property/" + index, title: "Fixture " + index, source: "Fixture directory", image_id: "image-" + index };
+      return Response.json({ images_results: [relevant, relevant,
+        { ...relevant, original: "javascript:invalid", thumbnail: mockGalleryHost + "/invalid-thumb.jpg" },
+        { ...relevant, original: mockGalleryHost + "/adjacent.jpg", title: "Different apartment in same building" }
+      ] });
+    }
+    if (url.origin === mockGalleryHost) {
+      mockGalleryDownloads.push(url.href);
+      const image = images.find((_, index) => mockGalleryUrl(index) === url.href);
+      return image ? new Response(image, { headers: { "content-type": "image/jpeg" } }) : new Response(null, { status: 404 });
+    }
+    if (url.origin !== base) throw Error("Unexpected provider request in local regression");
+    return realFetch(input, options);
+  };
+  return () => { global.fetch = realFetch; };
+}
+
 async function verifyPropertyRate(browser) {
   const page = await browser.newPage();
+  if (imageEnrichment) {
+    await page.setRequestInterception(true);
+    page.on("request", request => {
+      if (request.url().startsWith(base)) return request.continue();
+      if (request.url().startsWith(mockGalleryHost)) return request.respond({ status: 200, contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64"><rect width="96" height="64" fill="navy"/></svg>' });
+      return request.abort();
+    });
+  }
   await page.setCookie({ name: "aya_session", value: session, url: base });
   const dialogs = [];
   page.on("dialog", dialog => { dialogs.push(dialog.message()); return dialog.accept(); });
@@ -252,6 +302,14 @@ async function verifyPropertyRate(browser) {
   assert.equal(offerHotelOptions.length, 3);
   assert.equal(flightCandidates[0].priceReview.warning, "FLIGHT_PRICE_EVIDENCE_INCOMPLETE");
   const names = Object.values(propertyFixture).map(x => x.name);
+  if (imageEnrichment) {
+    assert.equal(mockGallerySearches.length, 3);
+    assert.deepEqual(offerHotelOptions.map(h => h.imageCandidates.length), [3, 0, 3]);
+    assert(offerHotelOptions.every(h => !h.images?.length));
+    assert.deepEqual(offerHotelOptions[0].imageCandidates.map(item => item.status), ["CANDIDATE", "REJECTED", "CANDIDATE"]);
+    assert.equal(offerHotelOptions[2].imageCandidates[0].identifiers.image_id, "image-2");
+    assert.match(await page.$eval("#smartImportReview", el => el.textContent), /Кандидат-снимки/);
+  }
   const originalAmounts = [980, 738, 1080];
   const currencies = propertyFx ? ["USD", "GBP", "RON"] : ["EUR", "EUR", "EUR"];
   const rates = propertyFx ? [2, 0.5, 5] : [1, 1, 1];
@@ -269,7 +327,7 @@ async function verifyPropertyRate(browser) {
     assert.deepEqual(Buffer.from(await source.arrayBuffer()), fs.readFileSync(path.join(sourceDir, name)));
   }
 
-  for (const files of [propertyFiles.slice(1, 2), propertyFiles.slice(1), propertyFiles.slice(1).reverse()]) {
+  for (const files of imageEnrichment ? [] : [propertyFiles.slice(1, 2), propertyFiles.slice(1), propertyFiles.slice(1).reverse()]) {
     const form = new FormData();
     for (const name of files) form.append("image", new Blob([sourceDir ? fs.readFileSync(path.join(sourceDir, name)) : name],
       { type: "image/jpeg" }), name);
@@ -298,7 +356,7 @@ async function verifyPropertyRate(browser) {
   assert.equal(applied.flights[0].outboundSegments[0].departure, "2026-12-01T10:55");
   assert.equal(applied.flights[0].importedFlightPrice.kind, "operator");
 
-  const photos = propertyFx ? [] : await Promise.all([101, 123, 145].map(async (width, index) => {
+  let photos = propertyFx || imageEnrichment ? [] : await Promise.all([101, 123, 145].map(async (width, index) => {
     const filename = String(index + 1).repeat(64) + ".jpg";
     const directory = path.join(temp, "HOTEL_PRINT_IMAGES");
     fs.mkdirSync(directory, { recursive: true });
@@ -347,6 +405,43 @@ async function verifyPropertyRate(browser) {
   };
   verify(await read());
   await page.evaluate(id => editOffer(id), id);
+  if (imageEnrichment) {
+    photos = [0, null, 2].map(index => index === null ? "" : base + "/images/hotel-cache/" +
+      crypto.createHash("sha256").update(mockGalleryUrl(index)).digest("hex") + ".jpg");
+    for (const index of [0, 2]) {
+      const { offer, offerVersion } = await read();
+      const target = offer.hotels[index];
+      const candidatePath = base + "/api/offers/" + id + "/hotel-persistence/";
+      const denied = await fetch(candidatePath + target.id + "/candidates", {
+        headers: { cookie: "aya_session=" + sessionFor("QA2") }
+      });
+      assert.equal(denied.status, 403);
+      const current = await fetch(candidatePath + target.id + "/candidates", { headers: { cookie } });
+      const { candidates } = await current.json();
+      const other = offerHotelOptions[index === 0 ? 2 : 0].imageCandidates[0];
+      const wrong = await fetch(candidatePath + "images", { method: "POST", headers: { cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ offerId: id, expectedVersion: offerVersion, hotelId: target.id,
+          operationId: "wrong-candidate-" + crypto.randomUUID(), confirmedHotelIdentity: true,
+          candidates: [{ hotelId: target.id, candidateId: other.id, subject: "exterior" }] }) });
+      assert.equal(wrong.status, 422);
+      assert(candidates.some(candidate => candidate.status === "CANDIDATE"));
+      const button = `[data-persist-hotel-id="${target.id}"]:not(:disabled)`;
+      await page.waitForSelector(button, { visible: true });
+      await page.click(button);
+      await page.waitForSelector("dialog[open] [data-image-candidate]", { timeout: 8000 })
+        .catch(error => { throw new Error("Image Review did not open: " + dialogs.slice(-3).join(" | "), { cause: error }); });
+      if (process.env.AYA_IMAGE_ARTIFACTS) await page.screenshot({ path: path.join(process.env.AYA_IMAGE_ARTIFACTS, "review-" + index + ".png") });
+      await page.select(`[data-image-candidate="${candidates[0].id}"]`, "exterior");
+      await page.click("[data-image-verification]");
+      const confirmation = page.waitForResponse(res => res.url() === candidatePath + "images" && res.request().method() === "POST");
+      await page.click('dialog button[value="save"]');
+      assert.equal((await confirmation).status(), 200);
+      await page.waitForFunction(url => [...document.querySelectorAll('textarea[placeholder="Hotel Image URLs"]')]
+        .some(input => input.value === url), {}, photos[index]);
+    }
+    await page.waitForSelector("[data-persist-hotel-id]:not(:disabled)", { visible: true });
+    verify(await read());
+  }
   assert.deepEqual(await cardImages(), photos.length ? photos : ["", "", ""]);
   const update = waitSave("PUT");
   await page.evaluate(() => saveOffer());
@@ -401,18 +496,61 @@ async function verifyPropertyRate(browser) {
       [...document.querySelectorAll(".hotel-option-card img")].filter(img => img.src === url)
         .map(img => img.closest("article").querySelector("h3").textContent.trim())), photos);
     await htmlPage.close();
-    assert.deepEqual(photoOwners, names.map(name => [name]));
+    assert.deepEqual(photoOwners, names.map((name, i) => photos[i] ? [name] : []));
     const widths = input => execFileSync("pdfimages", ["-list", "-"], { input, encoding: "utf8" })
       .split("\n").filter(line => /\simage\s/.test(line)).map(line => Number(line.trim().split(/\s+/)[3]));
     const expectedWidths = [101, 123, 145];
     for (const [index, hotel] of payload.hotels.entries()) {
       const pdf = index === 0 ? selectedPdf : await readClient(pdfRoute + "?selectedHotelId=" + encodeURIComponent(hotel.id), true);
-      assert.deepEqual(expectedWidths.filter(width => widths(pdf).includes(width)), [expectedWidths[index]]);
+      assert.deepEqual(expectedWidths.filter(width => widths(pdf).includes(width)), photos[index] ? [expectedWidths[index]] : []);
+      if (imageEnrichment) {
+        assert(!pdfText(pdf).includes("images.example.test"));
+        if (!photos[index]) assert.match(pdfText(pdf), /Снимка за потвърждение/);
+        if (process.env.AYA_IMAGE_ARTIFACTS) fs.writeFileSync(path.join(process.env.AYA_IMAGE_ARTIFACTS, "selected-" + index + ".pdf"), pdf);
+      }
     }
     assert.deepEqual(expectedWidths.filter(width => widths(comparisonPdf).includes(width)), []);
   } else {
     assert.match(rawHtml, /Няма потвърдена снимка на това настаняване/);
     assert.match(selected, /Снимка за потвърждение/);
+  }
+  if (imageEnrichment) {
+    assert.doesNotMatch(rawHtml, /images\.example\.test|source\.example\.test|imageCandidates|image-2/);
+    const placeholderPage = await browser.newPage();
+    await placeholderPage.goto(base + "/api/offers/view/" + id + "?selectedHotelId=" + encodeURIComponent(payload.hotels[1].id));
+    const placeholder = await placeholderPage.$eval(".hotel-option-card.selected .hotel-photo-placeholder", el => {
+      const style = getComputedStyle(el);
+      return [style.color, style.backgroundColor, getComputedStyle(el, "::before").color];
+    });
+    assert.deepEqual(placeholder, ["rgb(248, 250, 252)", "rgb(30, 41, 59)", "rgb(253, 230, 138)"]);
+    if (process.env.AYA_IMAGE_ARTIFACTS) {
+      await placeholderPage.screenshot({ path: path.join(process.env.AYA_IMAGE_ARTIFACTS, "placeholder.png"), fullPage: true });
+      fs.writeFileSync(path.join(process.env.AYA_IMAGE_ARTIFACTS, "client.html"), rawHtml);
+      fs.writeFileSync(path.join(process.env.AYA_IMAGE_ARTIFACTS, "comparison.pdf"), comparisonPdf);
+    }
+    await placeholderPage.close();
+    const staleImage = mockGalleryHost + "/stale-proposal.jpg";
+    const proposal = harness.exports.istanbulQa.buildLegacyOfferPrintInput(payload);
+    proposal.hotelOptions = proposal.hotelOptions.map(option => ({ ...option, images: [staleImage] }));
+    proposal.hotel = proposal.hotelOptions[0];
+    const snapshotted = await request("PUT", { ...payload, proposalInput: proposal });
+    assert.equal(snapshotted.status, 200);
+    verify(await read());
+    const snapshotHtml = await readClient("/api/offers/view/" + id);
+    assert.doesNotMatch(snapshotHtml, /images\.example\.test|source\.example\.test/);
+    const owners = await page.evaluate(html => {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      return [...doc.querySelectorAll('img[src*="/images/hotel-cache/"]')].map(img => img.getAttribute("src"));
+    }, snapshotHtml);
+    assert(owners.includes(photos[0]) && owners.includes(photos[2]));
+    for (const [i, h] of payload.hotels.entries()) {
+      const print = await readClient("/api/offers/" + id + "/print?selectedHotelId=" + encodeURIComponent(h.id));
+      assert.doesNotMatch(print, /images\.example\.test|source\.example\.test/);
+      for (const [j, url] of photos.entries()) if (url) assert.equal(print.includes(url), i === j);
+    }
+    assert.deepEqual(mockGalleryDownloads.slice().sort(), [mockGalleryUrl(0), mockGalleryUrl(2)]);
+    assert.equal(mockGallerySearches.length, 3);
+    console.log("PASS visual image confirmation, cache reuse, exact property/agency binding and client isolation");
   }
   const total = (text, amount) => assert(text.replace(/(?<=\d)\s+(?=\d)/g, "").includes(String(amount)), String(amount));
   const totals = amounts.map(amount => amount + 1333);
@@ -447,6 +585,7 @@ async function run() {
   let listener;
   let browser;
   let restarted;
+  let restoreImageNetwork;
   try {
     const api = harness.exports.istanbulQa;
     assert.match(api.enrichHotelImportFallbacks({ description: "На 5 минути от летището." }, { amenities: ["Летищен трансфер"] }, "")
@@ -468,7 +607,26 @@ async function run() {
     if (propertyMode) {
       verifyPropertyConflicts();
       browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+      if (imageEnrichment) {
+        restoreImageNetwork = await mockHotelImageNetwork();
+        assert.deepEqual(await api.findHotelImagesWithSerpApi("No key", "Bucharest", 15, { candidates: true }), []);
+        assert.equal(mockGallerySearches.length, 0);
+        process.env.SERPAPI_KEY = "local-fixture-key";
+      }
       await verifyPropertyRate(browser);
+      if (imageEnrichment) {
+        galleryQuotaExhausted = true;
+        assert.deepEqual(await api.findHotelImagesWithSerpApi("Quota fixture", "Bucharest", 15, { candidates: true }), []);
+        assert.equal(mockGallerySearches.length, 4);
+        galleryQuotaExhausted = false;
+        const searches = new Map();
+        const room = { name: "Hotel fixture", address: "10 Main", checkoutSourceId: "SRC-1" };
+        const options = await Promise.all(["Apartment 1", "Apartment 2"].map(roomName =>
+          api.buildSmartImportHotelOption({ ...room, room: roomName }, {}, "Bucharest", 0, null, searches)));
+        assert.equal(mockGallerySearches.length, 5);
+        assert(options.every(hotel => hotel.imageCandidates.length && !hotel.images?.length));
+        console.log("PASS missing key, quota 429, timeout isolation and one search for multiple checkout rooms");
+      }
       return;
     }
     const syntheticUpload = async (name, auth = cookie) => {
@@ -1528,6 +1686,7 @@ async function run() {
     assert.match(storedForeign.exchangeRateSource, /exchangerate-api/);
     console.log("PASS actual isolated process restart/read/resave, cross-intake rejection and locked 248.28 USD / 1.3 = 190.98 EUR after quote changed");
   } finally {
+    if (restoreImageNetwork) restoreImageNetwork();
     if (browser) await browser.close();
     if (restarted && restarted.exitCode === null) {
       const exited = new Promise(resolve => restarted.once("exit", resolve));

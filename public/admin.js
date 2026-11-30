@@ -3141,6 +3141,17 @@ function universalWarningText(warning = "") {
   return text;
 }
 
+function hotelImageCandidatePreview(candidate) {
+  const safe = value => typeof value === "string" && /^https?:\/\//i.test(value) ? escapeHtml(value) : "";
+  const thumb = safe(candidate.thumbnailUrl);
+  const source = safe(candidate.sourcePage);
+  return `<span style="display:block;margin:.5rem 0">
+    ${thumb ? `<img src="${thumb}" alt="" width="96" height="64" loading="lazy" referrerpolicy="no-referrer">` : ""}
+    ${escapeHtml(candidate.title || "Снимка без заглавие")} · ${escapeHtml(candidate.status)}
+    ${source ? `<a href="${source}" target="_blank" rel="noopener noreferrer">${escapeHtml(candidate.source || "Страница източник")}</a>` : ""}
+  </span>`;
+}
+
 function renderUniversalTravelReview(data = {}, files = []) {
   latestUniversalTravelIntake = data;
   latestUniversalTravelObjectUrls.forEach((url) => URL.revokeObjectURL(url));
@@ -3264,6 +3275,10 @@ function renderUniversalTravelReview(data = {}, files = []) {
       ${hotelOptions.length ? `<section><h3>Всички хотелски варианти</h3>${hotelOptions.map((h,i)=>`<label>${escapeHtml([h.name, h.address, h.room, h.ratePlan, h.checkoutSourceId || h.propertyRate?.sourceId].filter(Boolean).join(" · "))} — ${escapeHtml(h.currency || h.propertyRate?.currency || "въведете проверена цена в EUR")}
         ${h.propertyRate ? `<small>Наблюдавана тарифа, изисква операторско потвърждение. ${escapeHtml([h.nights ? h.nights + " нощувки" : "Нощувки за проверка", globalThis.AYAHotelOccupancy.label(h.occupancy), h.stayDates ? (typeof h.stayDates === "string" ? h.stayDates : JSON.stringify(h.stayDates)) : "Дати за проверка", h.meal || "Хранене за проверка", h.stars || "Категоризация за проверка"].join(" · "))}</small>` : ""}
         <input id="reviewHotelPrice${i}" type="number" step="0.01" value="${Number(h.propertyRate?.amount ?? h.price) || ""}" />${Array.isArray(h.priceEvidence) ? `<span><input id="reviewHotelOperator${i}" type="checkbox" /> Операторска цена</span>` : ""}${h.checkoutBinding && h.currency !== "EUR" ? `<small>Курс при импорта: ${escapeHtml(String(h.checkoutBinding.rate))} · ${escapeHtml(formatPrice(h.checkoutBinding.eurPrice, "EUR"))}</small>` : ""}${(h.priceEvidence || []).map(e => `<small>${escapeHtml([e.sourceId, e.label, e.text, e.role].filter(Boolean).join(" · "))}</small>`).join("")}</label>`).join("")}</section>` : ""}
+      ${hotelOptions.filter(hotel => hotel.imageCandidates?.length).map(hotel =>
+        `<details><summary>Кандидат-снимки · ${escapeHtml(hotel.name)}</summary>
+          <p>Сверете страницата източник и адреса. Потвърждението е достъпно след Save и Reopen.</p>
+          ${hotel.imageCandidates.map(hotelImageCandidatePreview).join("")}</details>`).join("")}
       ${(data.propertyReview || []).map((property, index) => `<label>${escapeHtml([property.sourceId, property.name,
         property.address || "без адрес", property.conflict ? "Противоречащи условия" : "Нееднозначна връзка",
         property.transferOnRequest === true ? "трансфер при заявка" : property.transferOnRequest === false ? "трансфер не се предлага" : ""].filter(Boolean).join(" · "))}
@@ -3605,6 +3620,7 @@ async function applyUniversalTravelIntakeResult() {
       : { kind: "operator-correction", sourceStars, value: reviewedStars,
           sourceIds: [...new Set([h.checkoutSourceId, ...(h.propertySourceIds || [])].filter(Boolean))] };
     return { ...h, stars: reviewedStars, classificationProvenance, price, currency, importedPrice,
+      ...(data.recoveryVerified && h.imageCandidates?.length ? { id: h.id || crypto.randomUUID() } : {}),
       ...(data.mode === "GT63_SMART_IMPORT" && data.recoveryVerified === true && data.intakeId
         ? { smartImportIntakeId: data.intakeId } : {}) };
   });
@@ -4359,6 +4375,22 @@ async function persistReviewedHotelImages(hotelId) {
   if (!canStartHotelPersistence()) return;
   const matches = hotels.filter(hotel => hotelId && hotel.id === hotelId);
   if (matches.length !== 1) { alert("A unique saved hotel ID is required. Assign identities first."); return; }
+  const hotel = matches[0];
+  if (hotel.smartImportIntakeId) {
+    const offerId = editingOfferId;
+    const version = editingOfferVersion;
+    try {
+      const result = await fetchJson(`/api/offers/${encodeURIComponent(offerId)}/hotel-persistence/${encodeURIComponent(hotelId)}/candidates`);
+      if (editingOfferId !== offerId || editingOfferVersion !== version) return;
+      if (result.candidates?.length) {
+        openHotelImageReview(hotel, result.candidates);
+        return;
+      }
+    } catch {
+      alert("Кандидат-снимките от архива са недостъпни.");
+      return;
+    }
+  }
   const raw = prompt(`Reviewed ORIGINAL image URLs for ${matches[0].name} (${hotelId}). Enter 1–3 URLs, one per line. PDF fallback/cache output is not evidence.`);
   if (raw === null) return;
   const urls = [...new Set(raw.split(/\r?\n/).map(url => url.trim()).filter(Boolean))];
@@ -4370,6 +4402,45 @@ async function persistReviewedHotelImages(hotelId) {
   if (!["persisted-alias", "hotel-lookup"].includes(source)) { alert("An explicit supported evidence source is required."); return; }
   if (!confirm(`I checked these images belong to ${matches[0].name}, ID ${hotelId}, in offer ${editingOfferId}.\nSource: ${source}\n${urls.join("\n")}\nPersist these reviewed originals? Server image validation still applies.`)) return;
   await startHotelPersistence("images", { hotelId, candidates: urls.map(url => ({ hotelId, url, source })) });
+}
+function openHotelImageReview(hotel, candidates) {
+  const dialog = document.createElement("dialog");
+  dialog.style.maxHeight = "85vh";
+  dialog.style.maxWidth = "min(46rem, 90vw)";
+  dialog.innerHTML = `<form method="dialog">
+    <h3>Снимки · ${escapeHtml(hotel.name)}</h3>
+    <p>${escapeHtml(hotel.address || "")} · ${escapeHtml(hotel.room || "")}</p>
+    <p>Сверете адреса или идентификатора на обекта със страницата източник.
+       Изберете какво показва снимката. Екстериорът не удостоверява конкретна стая.</p>
+    ${candidates.map(candidate => `<div>${hotelImageCandidatePreview(candidate)}
+      ${candidate.status === "CANDIDATE" ? `<label>Обект на снимката
+      <select data-image-candidate="${escapeHtml(candidate.id)}">
+        <option value="">Пропусни</option><option value="exterior">Сграда / екстериор</option>
+        <option value="common">Общи пространства</option><option value="interior">Интериор на обекта</option>
+        <option value="room">Удостоверена конкретна стая / апартамент</option>
+      </select></label>` : ""}</div>`).join("")}
+    <label><input type="checkbox" data-image-verification>
+      Потвърждавам принадлежността на избраните снимки към този обект.</label>
+    <button type="submit" value="save">Запази потвърдените снимки</button>
+    <button type="submit" value="cancel">Отказ</button>
+  </form>`;
+  dialog.addEventListener("submit", event => {
+    if (event.submitter?.value !== "save") return;
+    event.preventDefault();
+    const selected = [...dialog.querySelectorAll("[data-image-candidate]")].filter(input => input.value);
+    if (!dialog.querySelector("[data-image-verification]").checked || selected.length < 1 || selected.length > 3) {
+      alert("Потвърдете принадлежността и изберете от 1 до 3 снимки.");
+      return;
+    }
+    if (!canStartHotelPersistence()) return;
+    dialog.close();
+    void startHotelPersistence("images", { hotelId: hotel.id, candidates: selected.map(input => ({
+      hotelId: hotel.id, candidateId: input.dataset.imageCandidate, subject: input.value
+    })) });
+  });
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
 }
 async function startHotelPersistence(operation, extra) {
   // Bind the confirmation to the exact editor snapshot and retain the same body for uncertain retries.
