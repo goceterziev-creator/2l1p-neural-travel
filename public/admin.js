@@ -4386,7 +4386,7 @@ async function persistReviewedHotelImages(hotelId) {
       const result = await fetchJson(`/api/offers/${encodeURIComponent(offerId)}/hotel-persistence/${encodeURIComponent(hotelId)}/candidates`);
       if (editingOfferId !== offerId || editingOfferVersion !== version) return;
       if (result.candidates?.length) {
-        openHotelImageReview(hotel, result.candidates);
+        openHotelImageReview(hotel, result.candidates, result.suggestions);
         return;
       }
     } catch {
@@ -4408,37 +4408,49 @@ async function persistReviewedHotelImages(hotelId) {
   if (!confirm(`I checked these images belong to ${matches[0].name}, ID ${hotelId}, in offer ${editingOfferId}.\nSource: ${source}\n${urls.join("\n")}\nPersist these reviewed originals? Server image validation still applies.`)) return;
   await startHotelPersistence("images", { hotelId, candidates: urls.map(url => ({ hotelId, url, source })) });
 }
-function openHotelImageReview(hotel, candidates) {
+function openHotelImageReview(hotel, candidates, suggestions = []) {
   const dialog = document.createElement("dialog");
   dialog.className = "hotel-image-review";
+  dialog.setAttribute("aria-label", `Снимки · ${hotel.name}`);
+  const suggested = new Map(suggestions.map(({ candidateId, subject }) => [candidateId, subject]));
+  const subjects = {
+    exterior: "Сграда / екстериор", common: "Общи пространства",
+    interior: "Интериор на обекта", room: "Удостоверена конкретна стая / апартамент"
+  };
+  const renderCandidate = candidate => `<div>${hotelImageCandidatePreview(candidate)}
+    ${["CANDIDATE", "VERIFIED"].includes(candidate.status) && candidate.available !== false ? `<label>Обхват на снимката
+    <select data-image-candidate="${escapeHtml(candidate.id)}">
+      <option value="">Не включвай</option>
+      ${Object.entries(subjects).map(([key, title]) => `<option value="${key}" ${suggested.get(candidate.id) === key ? "selected" : ""}>${title}</option>`).join("")}
+    </select></label>` : ""}</div>`;
+  const hasGallery = Boolean(hotel.images?.length);
   dialog.innerHTML = `<form method="dialog">
     <h3>Снимки · ${escapeHtml(hotel.name)}</h3>
     <p>${escapeHtml(hotel.address || "")} · ${escapeHtml(hotel.room || "")}</p>
-    <p>Сверете адреса или идентификатора на обекта със страницата източник.
-       Изберете какво показва снимката. Екстериорът не удостоверява конкретна стая.</p>
-    ${candidates.map(candidate => `<div>${hotelImageCandidatePreview(candidate)}
-      ${candidate.status === "CANDIDATE" ? `<label>Обект на снимката
-      <select data-image-candidate="${escapeHtml(candidate.id)}">
-        <option value="">Пропусни</option><option value="exterior">Сграда / екстериор</option>
-        <option value="common">Общи пространства</option><option value="interior">Интериор на обекта</option>
-        <option value="room">Удостоверена конкретна стая / апартамент</option>
-      </select></label>` : ""}</div>`).join("")}
-    <label><input type="checkbox" data-image-verification>
-      Потвърждавам принадлежността на избраните снимки към този обект.</label>
-    <button type="submit" value="save">Запази потвърдените снимки</button>
-    <button type="submit" value="cancel">Отказ</button>
+    <p>Сверете снимките и обхвата им със страниците източници.
+       Потвърждението е операторско.</p>
+    ${suggestions.length < 3 ? "<p>Няма достатъчно различни снимки с ясно име на обекта и разпознаваем обхват.</p>" : ""}
+    ${candidates.filter(candidate => suggested.has(candidate.id)).sort((a, b) =>
+      suggestions.findIndex(item => item.candidateId === a.id) -
+      suggestions.findIndex(item => item.candidateId === b.id)).map(renderCandidate).join("")}
+    <details><summary>Други кандидат-снимки и текущ архивен избор</summary>
+      ${candidates.filter(candidate => !suggested.has(candidate.id)).map(renderCandidate).join("")}
+    </details>
+    ${hasGallery ? "<p>Потвърждението ще замени текущата галерия с избраните снимки.</p>" : ""}
+    <button type="submit" value="save">${hasGallery ? "Потвърди и замени галерията" : "Потвърди избраните снимки"}</button>
+    <button type="submit" value="cancel" autofocus>Отказ</button>
   </form>`;
   dialog.addEventListener("submit", event => {
     if (event.submitter?.value !== "save") return;
     event.preventDefault();
     const selected = [...dialog.querySelectorAll("[data-image-candidate]")].filter(input => input.value);
-    if (!dialog.querySelector("[data-image-verification]").checked || selected.length < 1 || selected.length > 3) {
-      alert("Потвърдете принадлежността и изберете от 1 до 3 снимки.");
+    if (selected.length < 1 || selected.length > 3) {
+      alert("Изберете от 1 до 3 снимки.");
       return;
     }
     if (!canStartHotelPersistence()) return;
     dialog.close();
-    void startHotelPersistence("images", { hotelId: hotel.id, candidates: selected.map(input => ({
+    void startHotelPersistence("images", { hotelId: hotel.id, replaceGallery: hasGallery, candidates: selected.map(input => ({
       hotelId: hotel.id, candidateId: input.dataset.imageCandidate, subject: input.value
     })) });
   });

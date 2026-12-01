@@ -9581,8 +9581,10 @@ app.get("/api/offers/:id/hotel-persistence/:hotelId/candidates", requireCapabili
   try {
     const db = readDb();
     const offer = persistenceOffer(db, req);
+    const hotel = safeArray(offer.hotels).find(item => item.id === req.params.hotelId);
+    const candidates = archivedHotelImageCandidates(db, req, offer, req.params.hotelId);
     res.set("Cache-Control", "private, no-store").json({
-      candidates: archivedHotelImageCandidates(db, req, offer, req.params.hotelId)
+      candidates, suggestions: hotelPersistence.suggestHotelImages(hotel, candidates)
     });
   } catch (error) {
     res.status(error.status || 500).json({ error: "Hotel image candidates unavailable" });
@@ -9617,14 +9619,18 @@ for (const operation of ["identity", "images"]) {
         throw routeError("Verified image authority archive required", 422);
       }
       const imported = isSmartImportHotel(hotel) || hotelPersistence.archiveHotelOptions(hotel, archive).length > 0;
+      const replace = operation === "images" && imported && req.body.replaceGallery === true;
+      if (operation === "images" && req.body.replaceGallery === true && !replace) {
+        throw routeError("Gallery replacement requires archived hotel candidates", 422);
+      }
       if (operation === "images" && (imported ||
           (Array.isArray(args.candidates) && args.candidates.some(item => item?.candidateId)))) {
         if (!Array.isArray(args.candidates)) throw routeError("Archived photo candidate required", 422);
         const archived = archivedHotelImageCandidates(readDb(), req, snapshot, args.hotelId);
-        args.candidates = hotelPersistence.bindReviewedImageCandidates(args.candidates, archived, args.hotelId);
+        args.candidates = hotelPersistence.bindReviewedImageCandidates(args.candidates, archived, args.hotelId, { replace });
       }
       const plan = operation === "identity" ? hotelPersistence.prepareHotelIdentityPlan(args)
-        : await hotelPersistence.prepareHotelImagePlan(args, { uniqueImages: uniqueHotelImages, validateImage: url => resolveGt63HotelPrintImage(url, imported) });
+        : await hotelPersistence.prepareHotelImagePlan(args, { uniqueImages: uniqueHotelImages, validateImage: url => resolveGt63HotelPrintImage(url, imported), replace });
       await mutateDb(db => {
         const current = persistenceOffer(db, req);
         if (persistenceReplay(db, req, current, operation, fingerprint)) {

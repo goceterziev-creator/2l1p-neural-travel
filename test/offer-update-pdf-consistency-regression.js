@@ -8,6 +8,7 @@ const path = require("node:path");
 const { execFileSync, spawn } = require("node:child_process");
 const puppeteer = require("puppeteer");
 const sharp = require("sharp");
+const smartSelection = process.env.AYA_SMART_IMAGE_SELECTION === "1";
 const root = path.resolve(process.env.AYA_PDF_TEST_ROOT || path.join(__dirname, ".."));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "aya-pdf-consistency-"));
 const port = 44000 + Math.floor(Math.random() * 4000);
@@ -49,8 +50,33 @@ async function setup() {
     id: "hotel-" + i, name, address: "Street " + (i + 1), room: "Apartment", price: [980, 738, 1080][i],
     currency: "EUR", selected: i === 2, images: urls.slice(i * 3, i * 3 + 3),
     occupancy: { adults: 3, children: 0, rooms: 1, confirmed: true },
-    smartImportIntakeId: intakeId
+    smartImportIntakeId: intakeId,
+    ...(smartSelection ? { propertySourceIds: [`SRC-${i + 2}`],
+      importedPrice: { kind: "operator", propertySourceId: `SRC-${i + 2}` },
+      sourcePrice: [980, 738, 1080][i], sourceCurrency: "EUR", exchangeRate: 1 } : {})
   }));
+  const candidateUrls = [];
+  const archivedOptions = smartSelection ? await Promise.all(hotels.map(async (hotel, i) => {
+    const source = k => `https://photos.example.test/hotel-${i}/${k}.jpg`;
+    const labels = ["Exterior", "Lobby", "Apartment interior"];
+    const imageCandidates = Array.from({ length: 15 }, (_, j) => {
+      const wrongName = names[(i + 1) % names.length];
+      const title = j < 3 ? `${hotel.name} — ${i === 1 && j > 0 ? "Photo" : labels[j]}`
+        : j === 3 ? `${hotel.name} — Lobby`
+        : j === 4 ? `${hotel.name} — Exterior and room`
+        : `${wrongName} — Exterior`;
+      const imageUrl = j === 3 ? source(0) + "?duplicate=1" : source(j);
+      return { id: digest(imageUrl), imageUrl, thumbnailUrl: j === 3 ? source(0) : imageUrl,
+        title, source: j === 3 ? "Aggregator" : hotel.name,
+        sourcePage: "https://photos.example.test/listing/" + i, status: "CANDIDATE" };
+    });
+    candidateUrls[i] = await Promise.all(imageCandidates.slice(0, 3).map(async (candidate, j) => {
+      const file = digest(candidate.imageUrl) + ".jpg";
+      fs.copyFileSync(path.join(imagesDir, path.basename(urls[i * 3 + j])), path.join(imagesDir, file));
+      return base + "/images/hotel-cache/" + file;
+    }));
+    return { ...hotel, propertyRate: { sourceId: `SRC-${i + 2}`, currency: "EUR" }, imageCandidates };
+  })) : [];
   const flight = {
     airline: "Tarom", route: "SOF -> OTP / OTP -> SOF", price: 1330, currency: "EUR",
     importedFlightPrice: { kind: "operator" }, importSelection: { intakeId },
@@ -72,17 +98,21 @@ async function setup() {
     proposalTemplate, proposalInput: snapshot };
   const archive = path.join(evidenceDir, "offers", intakeId);
   fs.mkdirSync(path.join(archive, "original"), { recursive: true });
-  const body = JSON.stringify({ intakeId, mode: "GT63_SMART_IMPORT",
-    sources: [{ sourceId: "SRC-1" }], offerHotelOptions: [] });
-  const original = fs.readFileSync(path.join(imagesDir, path.basename(urls[0])));
-  fs.writeFileSync(path.join(archive, "original", "source_1.jpg"), original);
+  const sources = Array.from({ length: smartSelection ? 4 : 1 }, (_, i) => ({ sourceId: `SRC-${i + 1}` }));
+  const body = JSON.stringify({ intakeId, mode: "GT63_SMART_IMPORT", sources, offerHotelOptions: archivedOptions });
+  const originals = sources.map(({ sourceId }, i) => {
+    const original = fs.readFileSync(path.join(imagesDir, path.basename(urls[i])));
+    const filename = `source_${i + 1}.jpg`;
+    fs.writeFileSync(path.join(archive, "original", filename), original);
+    return { sourceId, filename, digest: digest(original) };
+  });
   fs.writeFileSync(path.join(archive, "smart_import_response.json"), body);
   fs.writeFileSync(dbFile, JSON.stringify({ offers: [offer], activities: [],
     users: [{ id: "QA", agencyId: "AGY-AYA", name: "QA", role: "admin" }, { id: "OTHER", agencyId: "AGY-OTHER", role: "admin" }],
     smartImportPriceEvidenceV1: { [intakeId]: { agencyId: "AGY-AYA", records: [], archive: {
-      version: 1, responseDigest: digest(body), originals: [{ sourceId: "SRC-1", filename: "source_1.jpg", digest: digest(original) }]
+      version: 1, responseDigest: digest(body), originals
     } } } }));
-  return { urls, snapshot: JSON.parse(JSON.stringify(snapshot)) };
+  return { urls, candidateUrls, snapshot: JSON.parse(JSON.stringify(snapshot)) };
 }
 
 function compact(text) { return text.replace(/\s/g, "").replace(/,/g, "."); }
@@ -118,8 +148,9 @@ async function inspectPdf(route, selected, totals, expectedPhotos, label) {
 async function run() {
   let child;
   let browser;
+  const selectionActions = [];
   try {
-    const { urls, snapshot } = await setup();
+    const { urls, candidateUrls, snapshot } = await setup();
     child = spawn(process.execPath, [path.join(root, "server.js")], { env, stdio: "ignore" });
     for (let n = 0; n < 60; n++) {
       try { if ((await request("/api/health")).ok) break; } catch {}
@@ -133,6 +164,78 @@ async function run() {
     await page.setCookie({ name: "aya_session", value: auth("QA"), url: base });
     page.on("dialog", dialog => dialog.accept());
     await page.goto(base + "/admin", { waitUntil: "domcontentloaded" });
+    if (smartSelection) {
+      await page.setRequestInterception(true);
+      page.on("request", req => req.url().startsWith(base) ? req.continue() : req.abort());
+      await page.evaluate(id => editOffer(id), id);
+      for (let i = 0; i < names.length; i++) {
+        const route = api + "/hotel-persistence/";
+        const result = await (await request(route + "hotel-" + i + "/candidates")).json();
+        assert.equal(result.candidates.length, 15);
+        const expected = result.candidates.slice(0, i === 1 ? 1 : 3).map(c => c.id).sort();
+        assert.deepEqual(result.suggestions.map(c => c.candidateId).sort(), expected);
+        assert(!result.suggestions.some(c => c.subject === "room"));
+        const open = async () => {
+          const button = `[data-persist-hotel-id="hotel-${i}"]`;
+          await page.waitForSelector(button, { visible: true });
+          await page.tap(button);
+          await page.waitForSelector("dialog.hotel-image-review[open]");
+        };
+        await open();
+        assert(await page.$eval("dialog[open]", dialog => dialog.scrollWidth <= dialog.clientWidth &&
+          dialog.getBoundingClientRect().width <= innerWidth && getComputedStyle(dialog).color === "rgb(15, 23, 42)"));
+        assert.equal(await page.$$eval("dialog[open] [data-image-candidate]", inputs => inputs.filter(input => input.value).length), expected.length);
+        if (i === 0) {
+          await page.tap('dialog[open] button[value="cancel"]');
+          await page.waitForSelector("dialog.hotel-image-review", { hidden: true });
+          assert.deepEqual((await (await request(api)).json()).offer.hotels[0].images, urls.slice(0, 3));
+          await open();
+        }
+        let actions = 1; // Confirmation. Opening the dialog is common to both workflows.
+        if (i === 1) {
+          actions += 3; // Expand the remaining candidates and set two scopes.
+          await page.tap("dialog[open] summary");
+          assert.match(await page.$eval("dialog[open]", dialog => dialog.textContent), /Няма достатъчно/);
+          for (const candidate of result.candidates.slice(1, 3)) {
+            await page.select(`[data-image-candidate="${candidate.id}"]`, "interior");
+          }
+        }
+        const saved = page.waitForResponse(r => r.url() === base + route + "images" && r.request().method() === "POST");
+        await page.tap('dialog[open] button[value="save"]');
+        const resultResponse = await saved;
+        assert.equal(resultResponse.status(), 200, await resultResponse.text());
+        const confirmation = resultResponse.request().postData();
+        const body = JSON.parse(confirmation);
+        assert.equal(body.confirmedHotelIdentity, true);
+        assert.equal(body.replaceGallery, true);
+        assert.deepEqual(body.candidates.map(item => item.candidateId).sort(),
+          result.candidates.slice(0, 3).map(candidate => candidate.id).sort());
+        const receipts = JSON.parse(fs.readFileSync(dbFile, "utf8")).activities
+          .filter(event => event.metadata?.operationId === body.operationId);
+        assert.equal(receipts.length, 1);
+        assert.deepEqual(receipts[0].metadata.verifiedImages,
+          body.candidates.map(({ candidateId, subject }) => ({ candidateId, subject })));
+        selectionActions.push(actions);
+        const confirmed = await resultResponse.json();
+        assert.deepEqual(confirmed.offer.hotels[i].images.toSorted(), candidateUrls[i].toSorted());
+        await page.waitForFunction(version => editingOfferVersion === version, {}, confirmed.offerVersion);
+      }
+      urls.splice(0, urls.length, ...candidateUrls.flatMap(images => images));
+      const saved = await (await request(api)).json();
+      const foreign = { ...saved.offer, expectedVersion: saved.offerVersion };
+      foreign.hotels[0].images = ["https://photos.example.test/bypass.jpg"];
+      assert.equal((await request("/api/offers", { method: "POST", data: foreign })).status, 422);
+      assert.equal((await request(api, { method: "PUT", data: foreign })).status, 422);
+      const crossProperty = await (await request(api + "/hotel-persistence/hotel-1/candidates")).json();
+      const specialized = { offerId: id, operationId: "cross-property-candidate-test", expectedVersion: saved.offerVersion,
+        confirmedHotelIdentity: true, hotelId: "hotel-0", replaceGallery: true,
+        candidates: [{ candidateId: crossProperty.candidates[0].id, hotelId: "hotel-0", subject: "exterior" }] };
+      assert.equal((await request(api + "/hotel-persistence/images", { method: "POST", data: specialized })).status, 422);
+      assert.deepEqual((await (await request(api)).json()).offer.hotels[0].images.toSorted(), candidateUrls[0].toSorted());
+      assert.deepEqual(selectionActions, [1, 4, 1]);
+      console.log("PASS shortlist 3/1/3, cancellation, replacement, mobile touch, 3 bypass guards");
+      console.log("Actions after opening: baseline 5 per hotel, shortlist", selectionActions.join("/"));
+    }
     const update = async (index, price) => {
       await page.evaluate(id => editOffer(id), id);
       await page.evaluate((index, price) => {
@@ -151,7 +254,7 @@ async function run() {
       await page.evaluate(id => editOffer(id), id);
       const data = await (await request(api)).json();
       assert.equal(data.offer.id, id);
-      assert.deepEqual(data.offer.hotels.flatMap(h => h.images), urls);
+      assert.deepEqual(data.offer.hotels.flatMap(h => h.images).toSorted(), urls.toSorted());
       assert.deepEqual(data.offer.proposalInput, snapshot);
       return data;
     };
@@ -182,7 +285,8 @@ async function run() {
     assert.notEqual(currentLink, oldLink);
     assert.equal(new URL(currentLink).searchParams.get("revision"), String(updated.offer.editorialRevision));
     assert.match(compact(client), /2174\.55/);
-    assert.doesNotMatch(client, /provider\.example\.test/);
+    assert.doesNotMatch(client, /(?:provider|photos)\.example\.test/);
+    if (smartSelection) assert(urls.every(url => client.includes(url)));
     assert(print.includes(urls[3]) && !print.includes(urls[6]));
     const best = await inspectPdf(api + "/pdf", names[1], ["2174.55"], [3,4,5], "best");
     assert.match(best.get("Cache-Control"), /no-store/);

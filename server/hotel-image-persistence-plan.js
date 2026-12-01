@@ -145,11 +145,52 @@ function archivedImageCandidates(hotel, payload) {
   });
 }
 
-function bindReviewedImageCandidates(candidates, archived, hotelId) {
+// The archive binds the candidate set to an offer option. A title naming the
+// property supplies a separate relevance signal for an individual photo.
+function suggestHotelImages(hotel, candidates) {
+  const tokens = value => String(value || "").normalize("NFKC").toLowerCase()
+    .match(/[\p{L}\p{N}]+/gu)?.join(" ") || "";
+  const name = tokens(hotel?.name);
+  if (!name.includes(" ")) return [];
+  const eligible = candidates.flatMap(candidate => {
+    const title = String(candidate.title || "");
+    const separator = /\s+[-–—|:]\s+|:\s+/g;
+    const boundaries = [...title.matchAll(separator)];
+    const boundary = boundaries.find(match => tokens(title.slice(0, match.index)) === name);
+    const leadingScope = boundaries.find(match => tokens(title.slice(match.index + match[0].length)) === name);
+    if (candidate.status !== "CANDIDATE" || !candidate.imageUrl || !candidate.sourcePage ||
+        !(boundary || leadingScope)) return [];
+    const scope = tokens(boundary ? title.slice(boundary.index + boundary[0].length) : title.slice(0, leadingScope.index));
+    const scopes = [
+      ["exterior", /\b(exterior|facade|façade|building)\b/u],
+      ["common", /\b(lobby|reception|pool|restaurant|common areas?)\b/u],
+      ["interior", /\b(interior|room|apartment|bedroom|suite)\b/u]
+    ].filter(([, pattern]) => pattern.test(scope));
+    if (scopes.length !== 1) return [];
+    const [[subject]] = scopes;
+    return [{ candidate, subject, exactSource: tokens(candidate.source) === name }];
+  }).sort((a, b) => Number(b.exactSource) - Number(a.exactSource) ||
+    a.candidate.id.localeCompare(b.candidate.id, "en"));
+  const chosen = [];
+  const seen = new Set();
+  for (const { candidate, subject } of eligible) {
+    const keys = [candidate.imageUrl, candidate.thumbnailUrl].map(publicCandidateUrl).filter(Boolean).map(value => {
+      const url = new URL(value);
+      return url.origin + url.pathname;
+    });
+    if (seen.has(subject) || keys.some(key => seen.has(key))) continue;
+    chosen.push({ candidateId: candidate.id, subject });
+    [subject, ...keys].forEach(key => seen.add(key));
+    if (chosen.length === 3) break;
+  }
+  return chosen;
+}
+
+function bindReviewedImageCandidates(candidates, archived, hotelId, { replace = false } = {}) {
   const allowedSubjects = ["exterior", "common", "interior", "room"];
   if (new Set(candidates.map(item => item?.candidateId)).size !== candidates.length) reject("Duplicate image candidates", 422);
   return candidates.map(item => {
-    const source = archived.find(candidate => candidate.id === item?.candidateId && candidate.status === "CANDIDATE");
+    const source = archived.find(candidate => candidate.id === item?.candidateId && (candidate.status === "CANDIDATE" || (replace && candidate.status === "VERIFIED")));
     if (!source || item.hotelId !== hotelId || !allowedSubjects.includes(item.subject)) {
       reject("Candidate, hotel and photo subject must match the verified intake", 422);
     }
@@ -158,7 +199,7 @@ function bindReviewedImageCandidates(candidates, archived, hotelId) {
 }
 
 async function prepareHotelImagePlan({ offer, offerId, hotelId, expectedVersion,
-  candidates, confirmedHotelIdentity = false }, { uniqueImages, validateImage }) {
+  candidates, confirmedHotelIdentity = false }, { uniqueImages, validateImage, replace = false }) {
   const selected = target(offer, offerId, hotelId);
   if (!expectedVersion || version(offer) !== expectedVersion) reject("Offer version conflict");
   if (confirmedHotelIdentity !== true) reject("Explicit property identity confirmation required", 422);
@@ -173,9 +214,9 @@ async function prepareHotelImagePlan({ offer, offerId, hotelId, expectedVersion,
     if (!resolved || (candidate.candidateId && typeof resolved !== "string")) reject("Image validation failed", 422);
     urls.push(candidate.candidateId ? resolved : accepted[0]);
   }
-  // No replacement of existing images or arbitrary normalization of other fields.
+  // Replacement is available only through the archive-bound confirmation path.
   const existing = Array.isArray(selected.hotel.images) ? selected.hotel.images : [];
-  const images = [...new Set([...existing, ...uniqueImages(urls, 3)])];
+  const images = [...new Set([...(replace ? [] : existing), ...uniqueImages(urls, 3)])];
   if (images.length > 6) reject("Explicit image review required: gallery limit exceeded", 422);
   if (version(offer) !== expectedVersion) reject("Offer changed during validation");
   const result = imageOnlyCopy(offer, selected.index, images);
@@ -215,4 +256,4 @@ function projectPersistedHotelImages(input, offer, { canonicalOnly = false } = {
   return copy;
 }
 
-module.exports = { prepareHotelIdentityPlan, applyHotelIdentityPlan, hotelImageOfferVersion: version, prepareHotelImagePlan, applyHotelImagePlan, projectPersistedHotelImages, imagePropertyIdentity, imageSearchCandidates, archiveHotelOptions, archivedImageCandidates, bindReviewedImageCandidates };
+module.exports = { prepareHotelIdentityPlan, applyHotelIdentityPlan, hotelImageOfferVersion: version, prepareHotelImagePlan, applyHotelImagePlan, projectPersistedHotelImages, imagePropertyIdentity, imageSearchCandidates, archiveHotelOptions, archivedImageCandidates, bindReviewedImageCandidates, suggestHotelImages };

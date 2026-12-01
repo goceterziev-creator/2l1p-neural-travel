@@ -2661,7 +2661,10 @@
     .hotel-image-review :is(label, p, h3, span, strong) { color: #0f172a; }
     .hotel-image-review a { color: #17408b; }
     .hotel-image-review select { color: #0f172a; background: #fff; }
-    .hotel-image-review input[type="checkbox"] { width: 1.25rem; min-height: 1.25rem; }
+    .hotel-image-review :is(select, button, summary) { max-width: 100%; min-height: 44px; }
+    .hotel-image-review :is(p, label, summary, span, button, a) { overflow-wrap: anywhere; }
+    .hotel-image-review button { color: #fff; background: #17408b; white-space: normal; }
+    .hotel-image-review summary { cursor: pointer; }
     [data-persist-hotel-id] { scroll-margin-block: 7rem; }
 
   </style>
@@ -3162,7 +3165,7 @@
   <script src="/travel-date-normalizer.js"></script>
   <script src="/flight-data-consistency.js"></script>
   <script src="/gt63-core/presentation-view-model.js"></script>
-  <script src="/admin.js?v=20261114-flight-data-consistency"></script>
+  <script src="/admin.js?v=20261201-smart-image-selection"></script>
 </body>
 </html>
 
