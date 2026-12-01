@@ -625,6 +625,13 @@
     `);
   }
 
+  function comparisonGalleryPages(hotels) {
+    return hotels.filter(hotel => imageUrls(hotel, 3).length).map(hotel =>
+      printPage("gt63-print-content-page", editorialSection("gt63-print-comparison-gallery", "Сравнение",
+        hotel.name || "Настаняване", `<div class="gt63-print-comparison-photos">${imageUrls(hotel, 3)
+          .map(image => imageFrame(image, `Снимка към ${hotel.name || "настаняването"}`)).join("")}</div>`))).join("");
+  }
+
   function flightBlock(input = {}) {
     const flight = input.flight || {};
     const outbound = Array.isArray(flight.outboundSegments) ? flight.outboundSegments : [];
@@ -743,7 +750,7 @@
       <article class="gt63-print-proposal" data-print-mode="${escapeHtml(mode)}" data-seasonal-theme="${seasonal.theme}" data-seasonal-region="${seasonal.region}">
         ${mode === "selected" ? `<div class="gt63-print-flow-footer" aria-hidden="true">${luxuryPageWave()}</div>` : ""}
         ${coverPage(viewModel, input, mode)}
-        ${mode === "comparison" ? printPage("gt63-print-content-page", comparisonContent) : selectedPages}
+        ${mode === "comparison" ? printPage("gt63-print-content-page", comparisonContent) + comparisonGalleryPages(viewModel.hotelOptions) : selectedPages}
         ${printPage("gt63-print-final-page", ctaBlock(viewModel, input))}
       </article>
     `;
