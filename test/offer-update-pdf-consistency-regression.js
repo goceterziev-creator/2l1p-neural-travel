@@ -27,7 +27,14 @@ const auth = userId => {
 };
 const colors = [[248, 25, 30], [230, 82, 29], [232, 27, 105], [45, 205, 50], [125, 232, 34],
   [25, 208, 114], [40, 50, 230], [90, 37, 220], [32, 120, 239]];
-const names = ["One Lake Club II", "Best Residence", "Floreasca Towers"];
+const names = ["One Lake Club II", "Best Residence", "ONE Luxury Apartments - Floreasca Towers"];
+// Exact titles reported in the production export tail. URLs below are synthetic.
+const observedFloreasca = [
+  "Luxury apartment |One Floreasca Towers| Parking - Condominiums for Rent in Bucharest, Bucharest, Romania - Airbnb",
+  "Luxury Apartment One Floreasca Towers Entire apartment (Bucharest) - Deals, Photos & Reviews",
+  "ONE Luxury Apartments - Floreasca Towers, Bucharest (updated prices 2027)",
+  "One Floreasca Towers - Residential Complex, 2nd District, Bucharest"
+];
 const api = "/api/offers/" + id;
 async function request(route, options = {}) {
   const { method = "GET", data, user = "QA" } = options;
@@ -48,7 +55,7 @@ async function setup() {
   }));
   const hotels = names.map((name, i) => ({
     id: "hotel-" + i, name, address: "Street " + (i + 1), room: "Apartment", price: [980, 738, 1080][i],
-    currency: "EUR", selected: i === 2, images: urls.slice(i * 3, i * 3 + 3),
+    currency: "EUR", selected: i === 2, images: smartSelection && i === 2 ? [] : urls.slice(i * 3, i * 3 + 3),
     occupancy: { adults: 3, children: 0, rooms: 1, confirmed: true },
     smartImportIntakeId: intakeId,
     ...(smartSelection ? { propertySourceIds: [`SRC-${i + 2}`],
@@ -61,12 +68,17 @@ async function setup() {
     const labels = ["Exterior", "Lobby", "Apartment interior"];
     const imageCandidates = Array.from({ length: 15 }, (_, j) => {
       const wrongName = names[(i + 1) % names.length];
-      const title = j < 3 ? `${hotel.name} — ${i === 1 && j > 0 ? "Photo" : labels[j]}`
+      let title = j < 3 ? `${hotel.name} — ${i === 1 && j > 0 ? "Photo" : labels[j]}`
         : j === 3 ? `${hotel.name} — Lobby`
         : j === 4 ? `${hotel.name} — Exterior and room`
         : `${wrongName} — Exterior`;
+      if (i === 2) {
+        title = ({ 2: observedFloreasca[2], 5: observedFloreasca[0], 6: observedFloreasca[1], 7: observedFloreasca[3],
+          8: hotel.name + " II — Exterior", 9: hotel.name + " — 99 Other Street",
+          10: hotel.name + " — Different penthouse room" })[j] || title;
+      }
       const imageUrl = j === 3 ? source(0) + "?duplicate=1" : source(j);
-      return { id: digest(imageUrl), imageUrl, thumbnailUrl: j === 3 ? source(0) : imageUrl,
+      return { id: digest(imageUrl), imageUrl, thumbnailUrl: i === 2 ? source(0) : j === 3 ? source(0) : imageUrl,
         title, source: j === 3 ? "Aggregator" : hotel.name,
         sourcePage: "https://photos.example.test/listing/" + i, status: "CANDIDATE" };
     });
@@ -123,7 +135,11 @@ async function inspectPdf(route, selected, totals, expectedPhotos, label) {
   const bytes = Buffer.from(await response.arrayBuffer());
   const text = execFileSync("pdftotext", ["-layout", "-", "-"], { input: bytes, encoding: "utf8" });
   if (selected) assert(compact(text).includes(compact(selected)), text);
-  for (const total of totals) assert(compact(text).includes(total), text);
+  // Comparison prices may wrap within the last column beside longer hotel names.
+  const textLines = text.split("\n");
+  const priceColumn = textLines.find(line => line.includes("ОПЦИЯ") && line.includes("КРАЙНА"))?.indexOf("КРАЙНА");
+  const comparisonPrices = priceColumn == null ? "" : textLines.map(line => line.slice(priceColumn - 1)).join("\n");
+  for (const total of totals) assert(compact(text).includes(total) || compact(comparisonPrices).includes(total), text);
   assert.doesNotMatch(text, /provider\.example\.test/);
   const prefix = path.join(temp, label);
   const file = prefix + ".pdf";
@@ -172,9 +188,22 @@ async function run() {
         const route = api + "/hotel-persistence/";
         const result = await (await request(route + "hotel-" + i + "/candidates")).json();
         assert.equal(result.candidates.length, 15);
-        const expected = result.candidates.slice(0, i === 1 ? 1 : 3).map(c => c.id).sort();
+        const expected = result.candidates.slice(0, 3).map(c => c.id).sort();
         assert.deepEqual(result.suggestions.map(c => c.candidateId).sort(), expected);
         assert(!result.suggestions.some(c => c.subject === "room"));
+        const unknown = result.suggestions.filter(c => c.subject === "unknown");
+        assert.equal(unknown.length, i === 1 ? 2 : i === 2 ? 1 : 0);
+        if (i === 2) {
+          const { suggestHotelImages } = require("../server/hotel-image-persistence-plan");
+          const observed = [5, 6, 2, 7].map(index => result.candidates[index]);
+          const hotel = { name: names[i] };
+          const replay = suggestHotelImages(hotel, observed, "Букурещ");
+          assert.deepEqual(replay, [{ candidateId: observed[2].id, subject: "unknown" }]);
+          for (const candidate of result.candidates.slice(8, 11)) {
+            assert.deepEqual(suggestHotelImages(hotel, [candidate], "Букурещ"), []);
+          }
+          console.log("PASS observed Floreasca titles: 1 plausible/unknown, 3 without exact property label; synthetic wrong property/address/room: 0/3");
+        }
         const open = async () => {
           const button = `[data-persist-hotel-id="hotel-${i}"]`;
           await page.waitForSelector(button, { visible: true });
@@ -184,21 +213,18 @@ async function run() {
         await open();
         assert(await page.$eval("dialog[open]", dialog => dialog.scrollWidth <= dialog.clientWidth &&
           dialog.getBoundingClientRect().width <= innerWidth && getComputedStyle(dialog).color === "rgb(15, 23, 42)"));
-        assert.equal(await page.$$eval("dialog[open] [data-image-candidate]", inputs => inputs.filter(input => input.value).length), expected.length);
+        assert.equal(await page.$$eval("dialog[open] [data-image-candidate]", inputs => inputs.filter(input => input.value).length), 3 - unknown.length);
+        assert.equal(await page.$$eval("dialog[open] [data-approved-gallery] img", imgs => imgs.length), i === 2 ? 0 : 3);
+        if (i === 2) assert.match(await page.$eval("dialog[open] [data-approved-gallery]", el => el.textContent), /Няма одобрени снимки/);
         if (i === 0) {
           await page.tap('dialog[open] button[value="cancel"]');
           await page.waitForSelector("dialog.hotel-image-review", { hidden: true });
           assert.deepEqual((await (await request(api)).json()).offer.hotels[0].images, urls.slice(0, 3));
           await open();
         }
-        let actions = 1; // Confirmation. Opening the dialog is common to both workflows.
-        if (i === 1) {
-          actions += 3; // Expand the remaining candidates and set two scopes.
-          await page.tap("dialog[open] summary");
-          assert.match(await page.$eval("dialog[open]", dialog => dialog.textContent), /Няма достатъчно/);
-          for (const candidate of result.candidates.slice(1, 3)) {
-            await page.select(`[data-image-candidate="${candidate.id}"]`, "interior");
-          }
+        const actions = 1 + unknown.length;
+        for (const candidate of unknown) {
+          assert.equal(await page.select(`[data-image-candidate="${candidate.candidateId}"]`, "interior").then(values => values[0]), "interior");
         }
         const saved = page.waitForResponse(r => r.url() === base + route + "images" && r.request().method() === "POST");
         await page.tap('dialog[open] button[value="save"]');
@@ -207,7 +233,7 @@ async function run() {
         const confirmation = resultResponse.request().postData();
         const body = JSON.parse(confirmation);
         assert.equal(body.confirmedHotelIdentity, true);
-        assert.equal(body.replaceGallery, true);
+        assert.equal(body.replaceGallery, i !== 2);
         assert.deepEqual(body.candidates.map(item => item.candidateId).sort(),
           result.candidates.slice(0, 3).map(candidate => candidate.id).sort());
         const receipts = JSON.parse(fs.readFileSync(dbFile, "utf8")).activities
@@ -219,6 +245,14 @@ async function run() {
         const confirmed = await resultResponse.json();
         assert.deepEqual(confirmed.offer.hotels[i].images.toSorted(), candidateUrls[i].toSorted());
         await page.waitForFunction(version => editingOfferVersion === version, {}, confirmed.offerVersion);
+        const reopened = await (await request(route + "hotel-" + i + "/candidates")).json();
+        assert.equal(reopened.candidates.filter(c => c.status === "VERIFIED").length, 3);
+        assert.deepEqual(reopened.suggestions, []);
+        await open();
+        assert.match(await page.$eval("dialog[open]", dialog => dialog.textContent), /Няма нови предложения/);
+        assert.equal(await page.$$eval("dialog[open] [data-approved-gallery] img", imgs => imgs.length), 3);
+        await page.tap('dialog[open] button[value="cancel"]');
+        await page.waitForSelector("dialog.hotel-image-review", { hidden: true });
       }
       urls.splice(0, urls.length, ...candidateUrls.flatMap(images => images));
       const saved = await (await request(api)).json();
@@ -232,8 +266,8 @@ async function run() {
         candidates: [{ candidateId: crossProperty.candidates[0].id, hotelId: "hotel-0", subject: "exterior" }] };
       assert.equal((await request(api + "/hotel-persistence/images", { method: "POST", data: specialized })).status, 422);
       assert.deepEqual((await (await request(api)).json()).offer.hotels[0].images.toSorted(), candidateUrls[0].toSorted());
-      assert.deepEqual(selectionActions, [1, 4, 1]);
-      console.log("PASS shortlist 3/1/3, cancellation, replacement, mobile touch, 3 bypass guards");
+      assert.deepEqual(selectionActions, [1, 3, 2]);
+      console.log("PASS shortlist 3/3/3, cancellation, replacement, mobile touch, 3 bypass guards");
       console.log("Actions after opening: baseline 5 per hotel, shortlist", selectionActions.join("/"));
     }
     const update = async (index, price) => {

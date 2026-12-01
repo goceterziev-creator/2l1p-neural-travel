@@ -9584,7 +9584,7 @@ app.get("/api/offers/:id/hotel-persistence/:hotelId/candidates", requireCapabili
     const hotel = safeArray(offer.hotels).find(item => item.id === req.params.hotelId);
     const candidates = archivedHotelImageCandidates(db, req, offer, req.params.hotelId);
     res.set("Cache-Control", "private, no-store").json({
-      candidates, suggestions: hotelPersistence.suggestHotelImages(hotel, candidates)
+      candidates, suggestions: hotelPersistence.suggestHotelImages(hotel, candidates, offer.destination)
     });
   } catch (error) {
     res.status(error.status || 500).json({ error: "Hotel image candidates unavailable" });

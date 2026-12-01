@@ -4385,7 +4385,7 @@ async function persistReviewedHotelImages(hotelId) {
     try {
       const result = await fetchJson(`/api/offers/${encodeURIComponent(offerId)}/hotel-persistence/${encodeURIComponent(hotelId)}/candidates`);
       if (editingOfferId !== offerId || editingOfferVersion !== version) return;
-      if (result.candidates?.length) {
+      if (Array.isArray(result.candidates)) {
         openHotelImageReview(hotel, result.candidates, result.suggestions);
         return;
       }
@@ -4418,18 +4418,33 @@ function openHotelImageReview(hotel, candidates, suggestions = []) {
     interior: "Интериор на обекта", room: "Удостоверена конкретна стая / апартамент"
   };
   const renderCandidate = candidate => `<div>${hotelImageCandidatePreview(candidate)}
+    ${suggested.get(candidate.id) === "unknown" ? "<p>Предложение · обхватът е неизвестен. Укажете обхват, за да включите снимката.</p>" : ""}
     ${["CANDIDATE", "VERIFIED"].includes(candidate.status) && candidate.available !== false ? `<label>Обхват на снимката
     <select data-image-candidate="${escapeHtml(candidate.id)}">
       <option value="">Не включвай</option>
       ${Object.entries(subjects).map(([key, title]) => `<option value="${key}" ${suggested.get(candidate.id) === key ? "selected" : ""}>${title}</option>`).join("")}
     </select></label>` : ""}</div>`;
   const hasGallery = Boolean(hotel.images?.length);
+  const gallery = (hotel.images || []).map((value, index) => {
+    try {
+      const url = new URL(value, location.origin);
+      if (url.origin === location.origin && /^\/images\/hotel-cache\/[a-f0-9]{64}\.jpg$/.test(url.pathname)) {
+        return `<img src="${escapeHtml(url.pathname)}" width="96" height="64"
+          alt="Одобрена снимка ${index + 1}" onerror="this.replaceWith(document.createTextNode('Одобрената снимка е недостъпна'))">`;
+      }
+    } catch { /* Invalid saved URL. */ }
+    return "<span>Одобрена снимка без локален преглед</span>";
+  }).join(" ");
   dialog.innerHTML = `<form method="dialog">
     <h3>Снимки · ${escapeHtml(hotel.name)}</h3>
     <p>${escapeHtml(hotel.address || "")} · ${escapeHtml(hotel.room || "")}</p>
     <p>Сверете снимките и обхвата им със страниците източници.
        Потвърждението е операторско.</p>
-    ${suggestions.length < 3 ? "<p>Няма достатъчно различни снимки с ясно име на обекта и разпознаваем обхват.</p>" : ""}
+    <h4>Текуща одобрена галерия</h4>
+    <div data-approved-gallery>${hasGallery ? gallery : "Няма одобрени снимки."}</div>
+    <h4>Нови предложения</h4>
+    ${suggestions.length === 0 ? "<p>Няма нови предложения с достатъчно доказателства за обекта.</p>" :
+      suggestions.length < 3 ? "<p>Има по-малко от три предложения с достатъчно доказателства за обекта.</p>" : ""}
     ${candidates.filter(candidate => suggested.has(candidate.id)).sort((a, b) =>
       suggestions.findIndex(item => item.candidateId === a.id) -
       suggestions.findIndex(item => item.candidateId === b.id)).map(renderCandidate).join("")}

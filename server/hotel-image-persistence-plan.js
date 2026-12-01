@@ -147,40 +147,51 @@ function archivedImageCandidates(hotel, payload) {
 
 // The archive binds the candidate set to an offer option. A title naming the
 // property supplies a separate relevance signal for an individual photo.
-function suggestHotelImages(hotel, candidates) {
+function suggestHotelImages(hotel, candidates, destination = "") {
   const tokens = value => String(value || "").normalize("NFKC").toLowerCase()
     .match(/[\p{L}\p{N}]+/gu)?.join(" ") || "";
   const name = tokens(hotel?.name);
   if (!name.includes(" ")) return [];
+  const city = tokens(destination);
+  const cityLabels = ["bucharest", "bucurești", "bucuresti", "букурещ"].includes(city)
+    ? ["bucharest", "bucurești", "bucuresti", "букурещ"] : city ? [city] : [];
+  const scopes = new Map([
+    ["exterior", "exterior"], ["facade", "exterior"], ["façade", "exterior"],
+    ["lobby", "common"], ["reception", "common"], ["pool", "common"], ["common areas", "common"],
+    ["interior", "interior"], ["apartment interior", "interior"]
+  ]);
+  const originalKey = candidate => {
+    const original = publicCandidateUrl(candidate.imageUrl);
+    if (!original) return "";
+    const url = new URL(original);
+    return url.origin + url.pathname;
+  };
+  const seen = new Set(candidates.filter(candidate => candidate.status === "VERIFIED").map(originalKey));
   const eligible = candidates.flatMap(candidate => {
+    const key = originalKey(candidate);
+    if (candidate.status !== "CANDIDATE" || !key || !publicCandidateUrl(candidate.sourcePage)) return [];
     const title = String(candidate.title || "");
-    const separator = /\s+[-–—|:]\s+|:\s+/g;
-    const boundaries = [...title.matchAll(separator)];
+    const boundaries = [...title.matchAll(/\s+[-–—|:]\s+|[:,]\s+/g)];
     const boundary = boundaries.find(match => tokens(title.slice(0, match.index)) === name);
     const leadingScope = boundaries.find(match => tokens(title.slice(match.index + match[0].length)) === name);
-    if (candidate.status !== "CANDIDATE" || !candidate.imageUrl || !candidate.sourcePage ||
-        !(boundary || leadingScope)) return [];
-    const scope = tokens(boundary ? title.slice(boundary.index + boundary[0].length) : title.slice(0, leadingScope.index));
-    const scopes = [
-      ["exterior", /\b(exterior|facade|façade|building)\b/u],
-      ["common", /\b(lobby|reception|pool|restaurant|common areas?)\b/u],
-      ["interior", /\b(interior|room|apartment|bedroom|suite)\b/u]
-    ].filter(([, pattern]) => pattern.test(scope));
-    if (scopes.length !== 1) return [];
-    const [[subject]] = scopes;
-    return [{ candidate, subject, exactSource: tokens(candidate.source) === name }];
+    const suffix = boundary ? tokens(title.slice(boundary.index + boundary[0].length)) : "";
+    const scope = suffix || (leadingScope ? tokens(title.slice(0, leadingScope.index)) : "");
+    const subject = scopes.get(scope) || "unknown";
+    // The full property label is required. Only known location and listing
+    // suffixes may accompany it without an explicit photo label.
+    const listing = boundary && (scope === "photo" || scope === "photos" ||
+      cityLabels.some(label => suffix === label ||
+        suffix.replace(/ updated prices \d{4}$/, "") === label));
+    if (tokens(title) !== name && subject === "unknown" && !listing) return [];
+    return [{ candidate, subject, key, exactSource: tokens(candidate.source) === name }];
   }).sort((a, b) => Number(b.exactSource) - Number(a.exactSource) ||
+    Number(a.subject === "unknown") - Number(b.subject === "unknown") ||
     a.candidate.id.localeCompare(b.candidate.id, "en"));
   const chosen = [];
-  const seen = new Set();
-  for (const { candidate, subject } of eligible) {
-    const keys = [candidate.imageUrl, candidate.thumbnailUrl].map(publicCandidateUrl).filter(Boolean).map(value => {
-      const url = new URL(value);
-      return url.origin + url.pathname;
-    });
-    if (seen.has(subject) || keys.some(key => seen.has(key))) continue;
+  for (const { candidate, subject, key } of eligible) {
+    if (seen.has(key)) continue;
     chosen.push({ candidateId: candidate.id, subject });
-    [subject, ...keys].forEach(key => seen.add(key));
+    seen.add(key);
     if (chosen.length === 3) break;
   }
   return chosen;
