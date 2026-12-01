@@ -529,7 +529,13 @@ async function verifyPropertyRate(browser) {
         if (process.env.AYA_IMAGE_ARTIFACTS) fs.writeFileSync(path.join(process.env.AYA_IMAGE_ARTIFACTS, "selected-" + index + ".pdf"), pdf);
       }
     }
-    assert.deepEqual(expectedWidths.filter(width => widths(comparisonPdf).includes(width)), []);
+    const comparisonPrint = await readClient("/api/offers/" + id + "/print?mode=comparison");
+    const galleries = await page.evaluate(html => [...new DOMParser().parseFromString(html, "text/html")
+      .querySelectorAll(".gt63-print-comparison-gallery")].map(node => ({
+        title: node.querySelector("h2")?.textContent,
+        photos: [...node.querySelectorAll("img")].map(image => image.getAttribute("src"))
+      })), comparisonPrint);
+    assert.deepEqual(galleries, names.flatMap((title, i) => photos[i] ? [{ title, photos: [photos[i]] }] : []));
   } else {
     assert.match(rawHtml, /Няма потвърдена снимка на това настаняване/);
     assert.match(selected, /Снимка за потвърждение/);

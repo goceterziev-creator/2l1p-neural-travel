@@ -1290,8 +1290,18 @@ function assertHotelCoverage(offer, options = {}) {
   if (alternatives.length) throw routeError("AYA_HOTEL_OCCUPANCY_BLOCKED", 422, { alternatives });
 }
 function clientProposalProjection(offer, options = {}, forPrint = false) {
-  const raw = offer.proposalInput != null ? normalizeProposalInputForOffer(offer.proposalInput)
-    : forPrint ? buildLegacyOfferPrintInput(offer) : null;
+  const snapshot = offer.proposalInput != null ? normalizeProposalInputForOffer(offer.proposalInput) : null;
+  let raw = offer.proposalInput != null ? snapshot : forPrint ? buildLegacyOfferPrintInput(offer) : null;
+  if (!options.imagesPrepared && snapshot && offer.smartImportIntakeId && getHotels(offer).length) {
+    // Keep the stored proposal as evidence. Current Smart Import documents
+    // use the saved commercial record while retaining proposal presentation.
+    const { client, flight, hotel, hotelOptions, pricing, transfer } = buildLegacyOfferPrintInput(offer);
+    raw = { ...snapshot, client: { ...snapshot.client, ...client }, flight, hotel, hotelOptions, pricing, transfer };
+    delete raw.selectedHotel;
+    delete raw.selectedHotelId;
+    delete raw.selectedHotelIndex;
+    delete raw.selection;
+  }
   if (!raw || (!forPrint && !offer.proposalTemplate?.selected)) return null;
   const input = hotelOccupancyQa.applyToInput(options.imagesPrepared ? raw :
     hotelPersistence.projectPersistedHotelImages(raw, offer, { canonicalOnly: !!offer.proposalInput }), offer);
@@ -2323,6 +2333,7 @@ function summarizeStats(offers) {
 function summarizeOfferForList(offer) {
   return {
     id: offer.id,
+    editorialRevision: Number(offer.editorialRevision) || 0,
     flightDateSafety: flightDateSafety(offer),
     hotelOccupancyStatus: hotelOccupancyQa.summary(offer),
     clientName: offer.clientName || "",
@@ -6746,6 +6757,9 @@ function renderGt63PrintOfferHtml(offer = {}, options = {}) {
     .gt63-print-image-frame.is-dominant img {
       aspect-ratio: 4 / 3;
     }
+    .gt63-print-comparison-photos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .gt63-print-comparison-photos .gt63-print-image-frame { height: 48mm; }
+    .gt63-print-comparison-photos img { width: 100%; height: 100%; object-fit: cover; }
     .gt63-print-hotel-imagery {
       display: grid;
       gap: 4mm;
@@ -9852,6 +9866,10 @@ app.get("/api/offers/:id/print", async (req, res) => {
   const offer = db.offers.find((o) => o.id === req.params.id);
   if (!offer) return res.status(404).send("Offer not found");
 
+  res.setHeader("Cache-Control", "private, no-store");
+  if (req.query.version && req.query.version !== offerRecordVersion(offer)) {
+    return res.status(409).json({ error: "OFFER_VERSION_CONFLICT" });
+  }
   try {
     const printOptions = {
       mode: req.query?.mode || "selected",
@@ -9887,11 +9905,14 @@ app.get("/api/offers/:id/pdf", async (req, res) => {
   const offer = db.offers.find((o) => o.id === req.params.id);
   if (!offer) return res.status(404).send("Offer not found");
 
+  res.setHeader("Cache-Control", "private, no-store");
+  const version = offerRecordVersion(offer);
   try { assertPrintHotelCoverage(offer, req.query); } catch (error) {
     return res.status(error.status || 500).json({ error: error.code || error.message, details: error.details });
   }
 
   const printUrl = new URL(`/api/offers/${encodeURIComponent(offer.id)}/print`, LIVE_BASE_URL);
+  printUrl.searchParams.set("version", version);
   if (req.query?.mode) printUrl.searchParams.set("mode", String(req.query.mode));
   if (req.query?.selectedHotelId) printUrl.searchParams.set("selectedHotelId", String(req.query.selectedHotelId));
 
@@ -10006,13 +10027,15 @@ app.get("/api/offers/:id/pdf", async (req, res) => {
     await mutateDb(currentDb => {
       const current = currentDb.offers.find(item => item.id === offer.id);
       if (!current) throw routeError("Offer not found", 404);
-      // Flight-date QA is advisory for rendering; retain the latest-offer existence check.
+      if (offerRecordVersion(current) !== version) throw routeError("OFFER_VERSION_CONFLICT", 409);
       current.pdfDownloads = toNumber(current.pdfDownloads) + 1;
       current.updatedAt = new Date().toISOString();
       return currentDb;
     });
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `inline; filename="${offer.id}.pdf"`);
+    const mode = req.query.mode === "comparison" ? "comparison" : "selected";
+    const selection = req.query.selectedHotelId ? "-" + smartImportArchiveDigest(String(req.query.selectedHotelId)).slice(0, 10) : "";
+    res.setHeader("Content-Disposition", `inline; filename="${offer.id}-${mode}${selection}-${version.slice(0, 12)}.pdf"`);
     res.send(Buffer.from(pdfBuffer));
   } catch (error) {
     console.error("PDF generation error:", error);

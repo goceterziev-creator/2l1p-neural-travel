@@ -1233,7 +1233,9 @@ function getPublicOfferUrl(id) {
 }
 
 function getPdfOfferUrl(id) {
-  return `${window.location.origin}/api/offers/${id}/pdf`;
+  const offer = getOfferById(id);
+  const revision = Number(offer?.editorialRevision) || 0;
+  return `${window.location.origin}/api/offers/${encodeURIComponent(id)}/pdf?revision=${revision}`;
 }
 
 function getWhatsAppText(id) {
@@ -1306,7 +1308,7 @@ function renderHomeOfferActions(offer = {}) {
     <div class="home-offer-actions">
       <button type="button" onclick="openOfferWorkspace('${id}')">Open</button>
       <a href="/api/offers/view/${id}" target="_blank" rel="noopener">Preview</a>
-      <a href="/api/offers/${id}/pdf" target="_blank" rel="noopener">PDF</a>
+      <a href="${escapeHtml(getPdfOfferUrl(offer.id))}" target="_blank" rel="noopener">Current PDF</a>
     </div>
   `;
 }
@@ -1510,7 +1512,7 @@ function buildCommandItems() {
         title: `Open PDF: ${destination}`,
         subtitle: `${client} · ${id}`,
         searchable,
-        run: () => window.open(`/api/offers/${encodeURIComponent(id)}/pdf`, "_blank")
+        run: () => window.open(getPdfOfferUrl(id), "_blank")
       }
     ];
   });
@@ -1690,7 +1692,7 @@ function parseOperationalQuery(rawQuery = "") {
         title: `Open PDF: ${offer.destination || "Untitled offer"}`,
         subtitle: `${offer.clientName || "-"} · ${offer.id || "-"}`,
         searchable: query,
-        run: () => window.open(`/api/offers/${encodeURIComponent(offer.id)}/pdf`, "_blank")
+        run: () => window.open(getPdfOfferUrl(offer.id), "_blank")
       });
     }
   }
@@ -2028,7 +2030,7 @@ function renderWorkspaceCommandBar(offer = {}) {
       <div class="workspace-command-group primary">
         <a href="/api/offers/${id}/qa-preview" target="_blank">Internal QA</a>
         <a href="/api/offers/view/${id}" target="_blank">Client view</a>
-        <a href="/api/offers/${id}/pdf" target="_blank">PDF</a>
+        <a href="${escapeHtml(getPdfOfferUrl(offer.id))}" target="_blank">Current PDF</a>
       </div>
       <div class="workspace-command-group workflow">
         <button type="button" ${capabilityAttrs("offers.update")} onclick="setStatus('${id}', 'sent')">Sent</button>
@@ -2218,7 +2220,7 @@ function renderOfferWorkspace(offerId = activeWorkspaceOfferId) {
     ${activeWorkspaceTab === "assets" ? renderWorkspaceSection("assets", "Assets", `
       <div class="workspace-asset-grid">
         <a class="workspace-asset-card" href="/api/offers/view/${escapeHtml(offer.id)}" target="_blank"><span>Client Page</span><strong>Open</strong></a>
-        <a class="workspace-asset-card" href="/api/offers/${escapeHtml(offer.id)}/pdf" target="_blank"><span>Document</span><strong>PDF</strong></a>
+        <a class="workspace-asset-card" href="${escapeHtml(getPdfOfferUrl(offer.id))}" target="_blank"><span>Document</span><strong>Current PDF</strong></a>
         <button class="workspace-asset-card" type="button" onclick="copyOfferLink('${escapeHtml(offer.id)}')"><span>Share Link</span><strong>Copy</strong></button>
       </div>
       <div class="workspace-asset-note">Saved hotel image URLs: ${hotelImages.length}</div>
@@ -2367,7 +2369,7 @@ function renderOffers() {
       const currency = offer.currency || "EUR";
       const id = escapeHtml(offer.id || "");
       const clientLink = `/api/offers/view/${id}`;
-      const pdfLink = `/api/offers/${id}/pdf`;
+      const pdfLink = `${escapeHtml(getPdfOfferUrl(offer.id))}`;
       const finalPrice = Number(offer.finalPrice || offer.price || 0);
       const score = qaScore(offer);
       const warnings = getOfferWarnings(offer);
@@ -2400,7 +2402,7 @@ function renderOffers() {
           <div class="offer-actions primary-actions">
             <button class="primary-action" type="button" onclick="openOfferWorkspace('${id}')">Work</button>
             <a href="${clientLink}" target="_blank">Open</a>
-            <a href="${pdfLink}" target="_blank">PDF</a>
+            <a href="${pdfLink}" target="_blank">Current PDF</a>
           </div>
         </div>
       `;
