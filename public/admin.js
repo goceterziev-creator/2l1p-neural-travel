@@ -2050,6 +2050,24 @@ function renderWorkspaceCommandBar(offer = {}) {
   `;
 }
 
+async function renderSavedHotelPdfLinks(container, offerId) {
+  try {
+    const detail = await fetchJson(`/api/offers/${encodeURIComponent(offerId)}?selectedPdfOptions=1`, { cache: "no-store" });
+    if (!detail || !container.isConnected) return;
+    const options = detail.selectedPdfOptions || [];
+    container.innerHTML = options.map(({ name, room, selectedHotelId }) => {
+      const label = escapeHtml([name, room].filter(Boolean).join(" · ") || "Записан хотел");
+      const query = new URLSearchParams({ mode: "selected", selectedHotelId, version: detail.offerVersion });
+      const href = `/api/offers/${encodeURIComponent(offerId)}/pdf?${query}`;
+      return `<div><span>${label}</span> ${selectedHotelId && detail.offerVersion
+        ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener">PDF за този хотел</a>`
+        : "<small>PDF изборът за този вариант не е еднозначен.</small>"}</div>`;
+    }).join("") || "Няма записани хотелски варианти.";
+  } catch {
+    container.textContent = "Записаните хотелски варианти не са достъпни.";
+  }
+}
+
 function renderOfferWorkspace(offerId = activeWorkspaceOfferId) {
   const drawer = $("offerWorkspace");
   const overlay = $("workspaceOverlay");
@@ -2223,6 +2241,7 @@ function renderOfferWorkspace(offerId = activeWorkspaceOfferId) {
         <a class="workspace-asset-card" href="${escapeHtml(getPdfOfferUrl(offer.id))}" target="_blank"><span>Document</span><strong>Current PDF</strong></a>
         <button class="workspace-asset-card" type="button" onclick="copyOfferLink('${escapeHtml(offer.id)}')"><span>Share Link</span><strong>Copy</strong></button>
       </div>
+      <div class="workspace-asset-note" data-saved-hotel-pdfs>Зареждане на записаните хотели…</div>
       <div class="workspace-asset-note">Saved hotel image URLs: ${hotelImages.length}</div>
       ${hotelImages.length ? `<div class="workspace-images">${hotelImages.map((src) => `<img src="${escapeHtml(src)}" alt="Hotel image" loading="lazy" decoding="async" />`).join("")}</div>` : `<div class="muted">No persisted hotel images.</div>`}
     `) : ""}
@@ -2238,6 +2257,8 @@ function renderOfferWorkspace(offerId = activeWorkspaceOfferId) {
   document.body.classList.add("workspace-focus");
   drawer.setAttribute("tabindex", "-1");
   reflectCapabilities(drawer);
+  const pdfLinks = drawer.querySelector("[data-saved-hotel-pdfs]");
+  if (pdfLinks) void renderSavedHotelPdfLinks(pdfLinks, offer.id);
   persistNavigationState();
   setTimeout(() => drawer.focus(), 0);
 }
