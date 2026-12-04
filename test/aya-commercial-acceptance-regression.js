@@ -19,6 +19,7 @@ const dbFile = path.join(temp, "db.json");
 const secret = crypto.randomBytes(32).toString("hex");
 Object.assign(process.env, {
   DATA_DIR: temp,
+  SOURCE_EVIDENCE_DIR: path.join(temp, "evidence"),
   DB_FILE: dbFile,
   AIRPORT_CONFIG_FILE: path.join(temp, "airports.json"),
   OCR_PATTERN_CONFIG_FILE: path.join(temp, "ocr.json"),
@@ -230,4 +231,106 @@ test("authenticated readback and sale stay agency-scoped and the removed public 
   const saved = JSON.parse(snapshot());
   assert.equal(saved.offers[1].status, "draft");
   assert.equal(saved.activities.filter(event => event.type === "status_changed").length, 1);
+});
+
+test("checkout Save and Reopen preserve evidence while accepting confirmed zero-child completion", async () => {
+  const { checkoutRecord } = require("../server/smart-import-price-binding");
+  const intakeId = "SMART-1234567890123-abcdef";
+  const agencyId = "QA";
+  const records = [];
+  const offer = offerFixture();
+  offer.hotels = offer.hotels.map((hotel, index) => {
+    const sourceId = `SRC-${index + 1}`;
+    const parsed = {
+      ...hotel, sourceId, room: "Synthetic double", nights: 14, priceRole: "stay_total",
+      priceLabel: "Total", priceText: `EUR ${hotel.price}`, pageKind: "checkout", currency: "EUR",
+      occupancy: { adults: 2, rooms: 1, children: index === 2 ? 0 : null, childAges: index === 0 ? null : [] }
+    };
+    const record = checkoutRecord({ hotel: parsed, parsed, intakeId, agencyId, source: { sourceId, sourceType: "hotel" } });
+    assert.ok(record);
+    records.push(record);
+    return {
+      ...parsed, sourcePrice: parsed.price, sourceCurrency: "EUR", exchangeRate: 1,
+      importedPrice: { kind: "checkout", version: record.version, referenceId: record.referenceId, intakeId, sourceId }
+    };
+  });
+
+  offer.smartImportIntakeId = intakeId;
+  const archiveRoot = path.join(temp, "evidence", "offers", intakeId);
+  fs.mkdirSync(path.join(archiveRoot, "original"), { recursive: true });
+  const digest = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
+  const originals = records.map(({ sourceId }, index) => {
+    const filename = `source_${index + 1}.txt`;
+    const content = `Synthetic checkout evidence for ${sourceId}`;
+    fs.writeFileSync(path.join(archiveRoot, "original", filename), content);
+    return { sourceId, filename, digest: digest(content) };
+  });
+  const archived = JSON.stringify({
+    intakeId, mode: "GT63_SMART_IMPORT", sources: originals.map(({ sourceId }) => ({ sourceId }))
+  });
+  const archiveFile = path.join(archiveRoot, "smart_import_response.json");
+  fs.writeFileSync(archiveFile, archived);
+  const evidence = { [intakeId]: { agencyId, records, archive: { version: 1, originals, responseDigest: digest(archived) } } };
+  const users = [agencyId, "OTHER"].map(id => ({ id, agencyId: id, role: "admin", name: id }));
+  fs.writeFileSync(dbFile, JSON.stringify({ offers: [], users, activities: [], smartImportPriceEvidenceV1: evidence }));
+
+  // Clearing the visually empty ages input produces null even with [] in the source.
+  offer.hotels[1].occupancy.childAges = null;
+  const created = await request("POST", "/api/offers", agencyId, offer);
+  assert.equal(created.status, 200, created.body);
+  const route = `/api/offers/${created.json.offer.id}`;
+  const read = await request("GET", route, agencyId);
+  assert.equal(read.status, 200, read.body);
+  assert.deepEqual(read.json.offer.hotels.map(hotel => hotel.occupancy.children), [null, null, 0]);
+  const update = { ...read.json.offer, expectedVersion: read.json.offerVersion };
+  const updateHotel = (body, index, occupancy) => Object.assign(body.hotels[index].occupancy, occupancy);
+
+  async function rejected(method, url, user, change, status, code, index, fields) {
+    const before = fs.readFileSync(dbFile);
+    const body = structuredClone(update);
+    change(body);
+    const result = await request(method, url, user, body);
+    assert.equal(result.status, status, result.body);
+    if (code) assert.deepEqual(result.json.details, { code, ...(index !== undefined && { hotelIndex: index }), ...(fields && { fields }) });
+    assert.deepEqual(fs.readFileSync(dbFile), before);
+  }
+
+  const mismatch = "CHECKOUT_COMMERCIAL_SCOPE_MISMATCH";
+  await rejected("POST", "/api/offers", agencyId,
+    body => updateHotel(body, 0, { children: 0 }), 422, mismatch, 0, ["children", "childAges"]);
+  await rejected("PUT", route, agencyId,
+    body => updateHotel(body, 0, { children: 0 }), 422, mismatch, 0, ["children", "childAges"]);
+  await rejected("PUT", route, agencyId,
+    body => updateHotel(body, 0, { children: 0, childAges: [7], confirmed: true }), 422, mismatch, 0, ["children", "childAges"]);
+  await rejected("PUT", route, agencyId,
+    body => updateHotel(body, 2, { children: 1, childAges: [7], confirmed: true }), 422, mismatch, 2, ["children", "childAges"]);
+  await rejected("PUT", route, agencyId, body => {
+    [body.hotels[0].importedPrice, body.hotels[1].importedPrice] =
+      [body.hotels[1].importedPrice, body.hotels[0].importedPrice];
+  }, 422, "CHECKOUT_HOTEL_RATE_MISMATCH", 0);
+  await rejected("PUT", route, agencyId,
+    body => { body.hotels[0].price += 1; }, 422, "CHECKOUT_AMOUNT_OR_FX_MISMATCH", 0);
+  await rejected("PUT", route, agencyId,
+    body => { body.hotels[0].exchangeRate = 2; }, 422, "CHECKOUT_AMOUNT_OR_FX_MISMATCH", 0);
+  await rejected("POST", "/api/offers", "OTHER", () => {}, 403, "SMART_IMPORT_INTAKE_AGENCY_MISMATCH");
+  await rejected("PUT", route, "OTHER", () => {}, 403);
+
+  for (const index of [0, 1]) updateHotel(update, index, { children: 0, confirmed: true });
+  const saved = await request("PUT", route, agencyId, update);
+  assert.equal(saved.status, 200, saved.body);
+  const reopened = await request("GET", route, agencyId);
+  assert.equal(reopened.status, 200, reopened.body);
+  assert.deepEqual(reopened.json.offer.hotels.map(hotel => [hotel.occupancy.children, hotel.occupancy.confirmed]),
+    [[0, true], [0, true], [0, false]]);
+  assert.deepEqual(reopened.json.offer.hotels.map(hotel => hotel.importedPrice.referenceId),
+    records.map(record => record.referenceId));
+  const resaved = await request("PUT", route, agencyId, {
+    ...reopened.json.offer, expectedVersion: reopened.json.offerVersion
+  });
+  assert.equal(resaved.status, 200, resaved.body);
+  assert.deepEqual(JSON.parse(fs.readFileSync(dbFile)).smartImportPriceEvidenceV1, evidence);
+  assert.equal(fs.readFileSync(archiveFile, "utf8"), archived);
+  for (const original of originals) {
+    assert.equal(digest(fs.readFileSync(path.join(archiveRoot, "original", original.filename))), original.digest);
+  }
 });
