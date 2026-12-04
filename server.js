@@ -9374,12 +9374,31 @@ app.get("/api/activities/stats", requireCapability("activities.view"), (req, res
   res.json(summarizeActivityStats(activities));
 });
 
+function savedSelectedPdfOptions(offer) {
+  const projection = clientProposalProjection(offer, {}, true);
+  const choices = projection?.selection.hotelOptions || [];
+  const saved = getHotels(offer).filter(Boolean);
+  const resolvedIds = choices.map((hotel, index) => presentationViewModel.hotelIdentity(hotel, index));
+  return saved.map(hotel => {
+    const { id } = hotel;
+    const stableId = typeof id === "string" && id.trim() && id === id.trim();
+    // A fallback in another PDF choice can still collide with a real saved ID.
+    const index = stableId ? resolvedIds.indexOf(id) : -1;
+    const selectedHotelId = index >= 0 && choices[index].id === id && resolvedIds.lastIndexOf(id) === index &&
+      saved.filter(item => String(item.id ?? "").trim() === id).length === 1 &&
+      hotelOccupancyQa.matchingSavedHotel(choices[index], offer) === hotel ? id : null;
+    return { name: hotel.name, room: hotel.room, selectedHotelId };
+  });
+}
+
 app.get("/api/offers/:id", requireCapability("offers.view"), (req, res) => {
   const db = readDb();
   const offer = db.offers.find((o) => o.id === req.params.id);
   if (!offer) return res.status(404).json({ error: "Offer not found" });
   if (!canAccessOffer(req, offer)) return res.status(403).json({ error: "Forbidden" });
-  res.json({ success: true, offerVersion: offerRecordVersion(offer), offer: { ...withBulgarianOfferFlightDisplay(offer), validationWarnings: flightSafetyWarnings(offer), flightDateSafety: flightDateSafety(offer), hotelOccupancyStatus: hotelOccupancyQa.summary(offer), noticeReview: offerNotices.adminState(offer) } });
+  res.json({ success: true, offerVersion: offerRecordVersion(offer),
+    ...(req.query.selectedPdfOptions === "1" && { selectedPdfOptions: savedSelectedPdfOptions(offer) }),
+    offer: { ...withBulgarianOfferFlightDisplay(offer), validationWarnings: flightSafetyWarnings(offer), flightDateSafety: flightDateSafety(offer), hotelOccupancyStatus: hotelOccupancyQa.summary(offer), noticeReview: offerNotices.adminState(offer) } });
 });
 
 function bindSmartImportOfferPrices(body, db, req, previous) {
@@ -9904,6 +9923,9 @@ app.get("/api/offers/:id/pdf", async (req, res) => {
 
   res.setHeader("Cache-Control", "private, no-store");
   const version = offerRecordVersion(offer);
+  if (req.query.version && req.query.version !== version) {
+    return res.status(409).json({ error: "OFFER_VERSION_CONFLICT" });
+  }
   try { assertPrintHotelCoverage(offer, req.query); } catch (error) {
     return res.status(error.status || 500).json({ error: error.code || error.message, details: error.details });
   }
