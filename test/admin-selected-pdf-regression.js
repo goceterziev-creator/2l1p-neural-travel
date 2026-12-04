@@ -58,7 +58,15 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
     destination: "Synthetic destination", clientName: "Synthetic client", travelDates: "08.12.2099 - 15.12.2099",
     guests: "2 възрастни", currency: "EUR", finalPrice: 110, markupPercent: 10, hotels
   };
-  const db = { offers: [offer], users: ["QA", "OTHER"].map(id => ({
+  const ambiguousOffer = {
+    ...offer, id: "QA-AMBIGUOUS-HOTELS", hotels: [
+      { ...hotels[0], id: undefined, sourceId: "SRC-1", url: origin + "/unused-hotel" },
+      { ...hotels[1], id: "duplicate-hotel" },
+      { ...hotels[2], id: "duplicate-hotel" },
+      { ...hotels[2], id: "unique-hotel", name: "Juniper House" }
+    ]
+  };
+  const db = { offers: [offer, ambiguousOffer], users: ["QA", "OTHER"].map(id => ({
     id, agencyId: id, role: "admin", name: id, email: `${id}@example.test`
   })), activities: [] };
   fs.writeFileSync(dbFile, JSON.stringify(db));
@@ -151,6 +159,18 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
     }
   }
   assert.equal(filenames.size, 3);
+  await page.evaluate(id => openOfferWorkspace(id), ambiguousOffer.id);
+  const rows = "[data-saved-hotel-pdfs] > div";
+  await page.waitForFunction(selector => document.querySelectorAll(selector).length === 4, { timeout: 10000 }, rows);
+  const available = await page.$$eval(rows, items => items.map(row => ({
+    text: row.textContent,
+    id: row.querySelector("a") ? new URL(row.querySelector("a").href).searchParams.get("selectedHotelId") : null
+  })));
+  assert.deepEqual(available.map(row => row.id), [null, null, null, "unique-hotel"]);
+  for (const row of available.slice(0, 3)) assert.match(row.text, /липсва уникален записан ID/);
+  assert.match(available[3].text, /Juniper House.*PDF за този хотел/);
+  assert.equal(await page.$eval('.workspace-asset-card[href*="/pdf"]', link => link.textContent.trim()), "DocumentCurrent PDF");
+
   const pdfUrl = `${origin}/api/offers/${offer.id}/pdf?mode=selected`;
   const invalid = await fetch(pdfUrl + "&selectedHotelId=unknown");
   assert.equal(invalid.status, 400);
@@ -163,6 +183,6 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
   const { pdfDownloads, updatedAt, ...saved } = after.offers[0];
   assert.equal(pdfDownloads, 3);
   assert.ok(updatedAt);
-  assert.deepEqual({ ...after, offers: [saved] }, before);
+  assert.deepEqual({ ...after, offers: [saved, after.offers[1]] }, before);
   assert.equal(offerRecordVersion(after.offers[0]), offerRecordVersion(offer));
 });

@@ -9377,14 +9377,15 @@ app.get("/api/activities/stats", requireCapability("activities.view"), (req, res
 function savedSelectedPdfOptions(offer) {
   const projection = clientProposalProjection(offer, {}, true);
   const choices = projection?.selection.hotelOptions || [];
-  const ids = choices.map((hotel, index) => presentationViewModel.hotelIdentity(hotel, index));
-  const matches = choices.map(hotel => hotelOccupancyQa.matchingSavedHotel(hotel, offer));
-  return getHotels(offer).filter(Boolean).map(hotel => {
-    const index = matches.indexOf(hotel);
-    const id = ids[index];
-    // The public selector takes the first match, so never link ambiguous choices.
-    const selectedHotelId = id && matches.lastIndexOf(hotel) === index && ids.indexOf(id) === ids.lastIndexOf(id)
-      ? id : null;
+  const saved = getHotels(offer).filter(Boolean);
+  const resolvedIds = choices.map((hotel, index) => presentationViewModel.hotelIdentity(hotel, index));
+  return saved.map(hotel => {
+    const { id } = hotel;
+    const stableId = typeof id === "string" && id.trim() && id === id.trim();
+    // A fallback in another PDF choice can still collide with a real saved ID.
+    const index = stableId ? resolvedIds.indexOf(id) : -1;
+    const selectedHotelId = index >= 0 && choices[index].id === id && resolvedIds.lastIndexOf(id) === index &&
+      saved.filter(item => String(item.id ?? "").trim() === id).length === 1 ? id : null;
     return { name: hotel.name, room: hotel.room, selectedHotelId };
   });
 }

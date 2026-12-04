@@ -2061,7 +2061,7 @@ async function renderSavedHotelPdfLinks(container, offerId) {
       const href = `/api/offers/${encodeURIComponent(offerId)}/pdf?${query}`;
       return `<div><span>${label}</span> ${selectedHotelId && detail.offerVersion
         ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener">PDF за този хотел</a>`
-        : "<small>PDF изборът за този вариант не е еднозначен.</small>"}</div>`;
+        : "<small>PDF е недостъпен: липсва уникален записан ID с еднозначно съответствие.</small>"}</div>`;
     }).join("") || "Няма записани хотелски варианти.";
   } catch {
     container.textContent = "Записаните хотелски варианти не са достъпни.";
