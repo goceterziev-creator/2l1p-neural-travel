@@ -21,6 +21,23 @@
     return cleaned || fallback;
   }
 
+  function normalizeRoomsLeft(value) {
+    if (typeof value !== "string" && !Number.isSafeInteger(value)) return "";
+    const raw = text(value, "").replace(/\s+/gu, " ");
+    const count = raw.match(/^(?:(?:only|остава(?: само)?|остават(?: само)?|само) )?(\d+)(?: (?:left|rooms?(?: left| remaining| available)?|ста[яи](?: остават| налични)?|оставащи стаи))?[.!]?$/iu)?.[1];
+    if (count && Number.isSafeInteger(Number(count))) return String(Number(count));
+    if (/^(?:sold out|unavailable|not available|no availability|няма (?:наличност|свободни стаи)|изчерпано)[.!]?$/iu.test(raw)) return "Няма свободни стаи";
+    if (/^(?:available|налично|има свободни стаи)[.!]?$/iu.test(raw)) return "Има свободни стаи";
+    return "";
+  }
+
+  function roomsLeftLabel(value) {
+    const availability = normalizeRoomsLeft(value);
+    if (availability === "0") return "Няма свободни стаи";
+    if (/^\d+$/.test(availability)) return availability === "1" ? "Остава 1 стая" : `Остават ${availability} стаи`;
+    return availability;
+  }
+
   function amount(value) {
     const number = Number(value);
     return Number.isFinite(number) && number > 0 ? number : 0;
@@ -323,6 +340,8 @@
   function numericStars(hotel = {}) {
     // Only the dedicated star-category field is authoritative; review scores and
     // free-text categories are not evidence of an official hotel classification.
+    if (hotel.accommodationType === "apartment" ||
+      /\bapartments?\b|(?:^|\s)апартаменти?(?=\s|$)/iu.test(text(hotel.name, ""))) return "";
     const value = hotel.stars;
     if (typeof value !== "string" && typeof value !== "number") return "";
     const raw = String(value).trim();
@@ -546,8 +565,29 @@
     });
   }
 
+  function extractBaggageDetails(value) {
+    const raw = typeof value === "string" ? value.replace(/\s+/gu, " ").trim() : "";
+    const rows = [...raw.matchAll(/\b(\d+)\s*(personal items?|carry[- ]on bags?|cabin bags?|hand baggage|checked bags?|checked baggage|лични вещи|лични багажа|личен багаж|ръчни багажа|ръчен багаж|чекирани багажа|чекиран багаж)(?=\s|[,;:.()]|$)/giu)];
+    const details = { confirmed: true };
+    for (const [index, row] of rows.entries()) {
+      const key = /^(?:personal|лич)/iu.test(row[2]) ? "personalItem" : /^(?:checked|чекиран)/iu.test(row[2]) ? "checked" : "cabin";
+      const tail = raw.slice(row.index + row[0].length, rows[index + 1]?.index ?? raw.length);
+      const limits = tail.match(/^[\s(:,-]*(?:(?:max(?:imum)?(?:\.? weight)?|up to|макс(?:имум)?\.?|до)\s*[:.]?\s*)?(\d+(?:[.,]\d+)?)\s*(?:kg|кг)(?=\s|[,;.)]|$)/iu);
+      const size = tail.match(/^[\s(:,.-]*(?:(?:max(?:imum)?(?:\.? weight)?|up to|макс(?:имум)?\.?|до)\s*[:.]?\s*)?(?:\d+(?:[.,]\d+)?\s*(?:kg|кг)[\s(),;.-]*)?(?:max(?:imum)?(?: dimensions)?\s*[:.]?\s*)?(\d{1,3}\s*[xх×]\s*\d{1,3}\s*[xх×]\s*\d{1,3})\s*(?:cm|см)(?=\s|[,;.)]|$)/iu);
+      if (details[key]) return null; // Repeated rows may refer to different legs or fares.
+      details[key] = { pieces: Number(row[1]),
+        ...(limits ? { weightKg: Number(limits[1].replace(",", ".")) } : {}),
+        ...(size ? { dimensionsCm: size[1].split(/[xх×]/iu).map(Number) } : {}) };
+    }
+    return rows.length ? details : null;
+  }
+
   function baggageLabel(value) {
     const pending = "Багажът подлежи на потвърждение";
+    if (typeof value === "string") {
+      const details = extractBaggageDetails(value);
+      if (details) value = details;
+    }
     if (value && typeof value === "object") {
       if (value.confirmed !== true) return pending;
       const parts = [];
@@ -557,6 +597,10 @@
         const facts = [];
         if (Number.isInteger(detail.pieces) && detail.pieces >= 0) facts.push(`${detail.pieces} бр.`);
         if (typeof detail.weightKg === "number" && Number.isFinite(detail.weightKg) && detail.weightKg > 0) facts.push(`${detail.weightKg} кг`);
+        if (Array.isArray(detail.dimensionsCm) && detail.dimensionsCm.length === 3 &&
+          detail.dimensionsCm.every(dimension => Number.isInteger(dimension) && dimension > 0)) {
+          facts.push(`${detail.dimensionsCm.join(" × ")} см`);
+        }
         if (facts.length) parts.push(`${label}: ${facts.join(", ")}`);
       }
       return parts.join("; ") || pending;
@@ -590,6 +634,7 @@
     hotelBookingFacts,
     amount,
     baggageLabel,
+    extractBaggageDetails,
     presentationNotices,
     setTrustedNotices,
     unconfirmedMealNotice,
@@ -607,6 +652,8 @@
     localizeClientText,
     money,
     numericStars,
+    normalizeRoomsLeft,
+    roomsLeftLabel,
     optionPackageTotal,
     optionPositionSummary,
     resolvePrintModeContract,

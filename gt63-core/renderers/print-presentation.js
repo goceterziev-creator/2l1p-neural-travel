@@ -367,10 +367,11 @@
       { icon: "star", label: "Категория", value: starsLabel(hotel) },
       { icon: "room", label: "Стая", value: hotel.room || hotel.roomType || "Стая за потвърждение" },
       { icon: "guests", label: "Хотелска заетост", value: viewModelApi.hotelOccupancyLabel(hotel.occupancy) },
+      { icon: "info", label: "Наличност", value: viewModelApi.roomsLeftLabel(hotel.roomsLeft) },
       { icon: "meal", label: "Изхранване", value: viewModel.selectedMealPlan },
       { icon: "location", label: "Локация", value: hotel.area || hotel.location || hotel.city || "Локация за потвърждение" },
       { icon: "price", label: "Крайна цена", value: printPrice(viewModel.selectedPayload.priceDisplay) }
-    ];
+    ].filter(item => item.value);
     const reasons = (viewModel.selectedRecommendationReasons || []).filter(reason => !/потвърждение|непотвърден|не е посочен/i.test(reason)).slice(0,3);
     const benefits = reasons.length ? `<ul class="gt63-luxury-benefits">${reasons.map(reason=>`<li>${luxuryIcon("check")}<span>${escapeHtml(reason)}</span></li>`).join("")}</ul>` : "";
     const url = hotelUrl(hotel);
@@ -409,6 +410,7 @@
       { label: "Категория", value: starsLabel(hotel) },
       { label: "Стая", value: hotel.room || hotel.roomType || "Стая за потвърждение" },
       { label: "Хотелска заетост", value: viewModelApi.hotelOccupancyLabel(hotel.occupancy) },
+      { label: "Наличност", value: viewModelApi.roomsLeftLabel(hotel.roomsLeft) },
       { label: "Изхранване", value: viewModel.selectedMealPlan },
       { label: "Локация", value: hotel.area || hotel.location || hotel.city || "Локация за потвърждение" },
       { label: "Крайна цена", value: printPrice(viewModel.selectedPayload.priceDisplay) }

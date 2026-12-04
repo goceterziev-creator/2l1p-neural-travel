@@ -3642,6 +3642,7 @@ async function applyUniversalTravelIntakeResult() {
       return;
     }
     option.transferOnRequest ??= property.transferOnRequest;
+    if (!option.accommodationType && property.accommodationType) option.accommodationType = property.accommodationType;
     if (!options[Number(choice)].propertyRate && option.classificationProvenance?.kind !== "operator-correction") option.stars ||= property.stars;
     option.description ||= property.description;
     option.propertySourceIds = [...(option.propertySourceIds || []), property.sourceId];
@@ -3832,7 +3833,7 @@ async function uploadHotelImage() {
     if ($("hotelDistance")) $("hotelDistance").value = h.distance || $("hotelDistance").value || "";
     if ($("hotelRoom")) $("hotelRoom").value = h.room || $("hotelRoom").value || "";
     if ($("hotelMeal")) $("hotelMeal").value = h.meal || $("hotelMeal").value || "";
-    if ($("hotelRoomsLeft")) $("hotelRoomsLeft").value = h.roomsLeft || $("hotelRoomsLeft").value || "";
+    setValue("hotelRoomsLeft", globalThis.GT63PresentationViewModel?.normalizeRoomsLeft(h.roomsLeft) ?? "");
     if ($("hotelDescription")) {
       $("hotelDescription").value = h.description || $("hotelDescription").value || "";
     }
@@ -4656,6 +4657,7 @@ function addHotel(hotel = {}) {
     id: hotel.id || "",
     occupancy: globalThis.AYAHotelOccupancy.normalize({ ...hotel.occupancy, confirmed: false }),
     classificationProvenance: hotel.classificationProvenance,
+    accommodationType: hotel.accommodationType,
     ...(hotel.smartImportIntakeId ? { smartImportIntakeId: hotel.smartImportIntakeId } : {}),
     ...(hotel.nights ? { nights: hotel.nights } : {}),
     ...(typeof hotel.nonRefundable === "boolean" ? { nonRefundable: hotel.nonRefundable } : {}),
@@ -4679,7 +4681,7 @@ function addHotel(hotel = {}) {
     exchangeRate: hotel.exchangeRate,
     exchangeRateDate: hotel.exchangeRateDate,
     exchangeRateSource: hotel.exchangeRateSource,
-    roomsLeft: hotel.roomsLeft || "",
+    roomsLeft: globalThis.GT63PresentationViewModel?.normalizeRoomsLeft(hotel.roomsLeft) ?? "",
     description: hotel.description || "",
     url: hotel.url || "",
     sourceLinks: hotel.sourceLinks || [],
@@ -4834,6 +4836,9 @@ function cleanFlightBaggage(value = "") {
   if (value && typeof value === "object") return structuredClone(value);
   const text = String(value || "").replace(/\s+/g, " ").trim();
   if (!text) return "";
+  const viewModel = globalThis.GT63PresentationViewModel;
+  const details = viewModel?.extractBaggageDetails(text);
+  if (details) return viewModel.baggageLabel(details);
   if (/checked bags|max weight|carry-on bags|personal items/i.test(text)) {
     const parts = [];
     if (/personal item|personal items/i.test(text)) parts.push("малък личен багаж включен");
@@ -5403,7 +5408,7 @@ if (validationWarnings.length) {
     if ($("hotelDistance")) $("hotelDistance").value = h.distance || $("hotelDistance").value || "";
     if ($("hotelRoom")) $("hotelRoom").value = h.room || $("hotelRoom").value || "";
     if ($("hotelMeal")) $("hotelMeal").value = h.meal || $("hotelMeal").value || "";
-    if ($("hotelRoomsLeft")) $("hotelRoomsLeft").value = h.roomsLeft || $("hotelRoomsLeft").value || "";
+    setValue("hotelRoomsLeft", globalThis.GT63PresentationViewModel?.normalizeRoomsLeft(h.roomsLeft) ?? "");
     if ($("hotelDescription")) $("hotelDescription").value = h.description || $("hotelDescription").value || "";
 
     if (Number(h.price || 0) > 0 && $("hotelPrice")) {

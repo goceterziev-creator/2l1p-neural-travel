@@ -199,8 +199,7 @@
       ...(Array.isArray(hotel.amenities) ? hotel.amenities : []),
       ...(Array.isArray(hotel.highlights) ? hotel.highlights : []),
       ...(Array.isArray(hotel.travelHighlights) ? hotel.travelHighlights : []),
-      hotel.roomsLeft,
-      hotel.availability
+      presentationViewModel.roomsLeftLabel(hotel.roomsLeft) || presentationViewModel.roomsLeftLabel(hotel.availability)
     ].filter(Boolean).map((item) => localizeClientText(presentationViewModel.serviceSafeDescription({ ...hotel, description: item }, input.transfer)).trim()).filter(Boolean);
     return [...new Set(candidates)].slice(0, 8);
   }

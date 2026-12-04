@@ -1056,13 +1056,13 @@ function getFlights(offer) {
 }
 
 function withBulgarianOfferFlightDisplay(offer = {}) {
-  const enriched = { ...offer };
+  const enriched = withNormalizedHotelAvailability(offer);
   const flights = getFlights(offer).map((flight) => withBulgarianFlightDisplay(flight));
   if (flights.length) {
     enriched.flights = flights;
     enriched.flightOptions = flights;
   }
-  const hotels = getHotels(offer);
+  const hotels = getHotels(enriched);
   if (hotels.length) {
     enriched.hotels = hotels;
     enriched.hotelOptions = hotels;
@@ -1072,6 +1072,24 @@ function withBulgarianOfferFlightDisplay(offer = {}) {
 
 function getHotels(offer) {
   return safeArray(offer.hotels).length ? safeArray(offer.hotels) : safeArray(offer.hotelOptions);
+}
+
+function withNormalizedHotelAvailability(record = {}) {
+  const copy = { ...record };
+  const normalizeHotel = hotel => hotel && ({
+    ...hotel, roomsLeft: presentationViewModel.normalizeRoomsLeft(hotel.roomsLeft)
+  });
+  for (const key of ["hotels", "hotelOptions"]) {
+    if (Array.isArray(copy[key])) copy[key] = copy[key].map(normalizeHotel);
+  }
+  for (const key of ["hotel", "selectedHotel"]) {
+    if (copy[key] && typeof copy[key] === "object") copy[key] = normalizeHotel(copy[key]);
+  }
+  if (Object.hasOwn(copy, "hotelRoomsLeft")) {
+    copy.hotelRoomsLeft = presentationViewModel.normalizeRoomsLeft(copy.hotelRoomsLeft);
+  }
+  if (copy.proposalInput) copy.proposalInput = withNormalizedHotelAvailability(copy.proposalInput);
+  return copy;
 }
 
 function getFlightPriceFromOffer(offer) {
@@ -1505,6 +1523,8 @@ function cleanFlightDisplayField(value = "") {
 function cleanFlightBaggage(value = "") {
   const text = String(value || "").replace(/\s+/g, " ").trim();
   if (!text) return "";
+  const details = presentationViewModel.extractBaggageDetails(text);
+  if (details) return presentationViewModel.baggageLabel(details);
   if (/checked bags|max weight|carry-on bags|personal items/i.test(text)) {
     const parts = [];
     if (/personal item|personal items/i.test(text)) parts.push("малък личен багаж включен");
@@ -2122,7 +2142,7 @@ function normalizeProposalInputForOffer(value = {}) {
   if (!normalizeProposalTemplateMetadata(input.proposalTemplate)) {
     return null;
   }
-  return input;
+  return withNormalizedHotelAvailability(input);
 }
 
 function normalizeOffer(body = {}) {
@@ -2200,6 +2220,7 @@ const hotels = inputHotels.length
       ...(typeof h.mealSourceText === "string" && h.mealSourceText ? { mealSourceText: h.mealSourceText.slice(0, 2000) } : {}),
       ...hotelBookingConditions(h),
       name: h.name || "",
+      ...(["hotel", "apartment"].includes(h.accommodationType) ? { accommodationType: h.accommodationType } : {}),
       stars: h.stars || "",
       ...(h.classificationProvenance && ["source", "operator-correction"].includes(h.classificationProvenance.kind) ? {
         classificationProvenance: {
@@ -2234,7 +2255,7 @@ const hotels = inputHotels.length
       exchangeRate: h.exchangeRate,
       exchangeRateDate: h.exchangeRateDate,
       exchangeRateSource: h.exchangeRateSource,
-      roomsLeft: h.roomsLeft || "",
+      roomsLeft: presentationViewModel.normalizeRoomsLeft(h.roomsLeft),
       description: h.description || "",
       url: h.url || h.link || h.bookingUrl || "",
       sourceLinks: safeArray(h.sourceLinks),
@@ -2253,7 +2274,7 @@ const hotels = inputHotels.length
         room: body.hotelRoom || "",
         meal: body.hotelMeal || "",
         price: hotelPrice,
-        roomsLeft: body.hotelRoomsLeft || "",
+        roomsLeft: presentationViewModel.normalizeRoomsLeft(body.hotelRoomsLeft),
         description: body.hotelDescription || "",
         url: body.hotelUrl || "",
         images: hotelImages,
@@ -5800,15 +5821,8 @@ function inferConnectingAirline(rawText = "") {
 
 function extractFlightBaggageSummary(rawText = "") {
   const text = ocrCompactText(rawText);
-  const carryOn = text.match(/\b(\d+)\s*(?:carry-on bags?|cabin bags?|hand baggage|ръчни багажа|ръчен багаж)(?=\s|,|;|$)/i)?.[1];
-  const checked = text.match(/\b(\d+)\s*(?:checked bags?|checked baggage|чекирани багажа|чекиран багаж)(?=\s|,|;|$)/i)?.[1];
-  const personal = text.match(/\b(\d+)\s*(?:personal items?|лични багажа|личен багаж)(?=\s|,|;|$)/i)?.[1];
-  const dimensions = text.match(/\b\d{2}\s*[xх×]\s*\d{2}\s*[xх×]\s*\d{2}\s*(?:cm|см)(?=\s|,|;|$)/i)?.[0] || "";
-  const parts = [];
-  if (personal) parts.push(`${personal} личен багаж`);
-  if (carryOn) parts.push(`${carryOn} ръчни багажа${dimensions ? ` (${dimensions})` : ""}`);
-  if (checked) parts.push(`${checked} чекирани багажа`);
-  if (parts.length) return parts.join("; ");
+  const details = presentationViewModel.extractBaggageDetails(text);
+  if (details) return presentationViewModel.baggageLabel(details);
   return /included|включен багаж|багаж.*включен|ръчен багаж/i.test(text)
     ? "Включен багаж според видимите условия на авиокомпаниите"
     : "Не е посочено";
@@ -6243,7 +6257,8 @@ function normalizeHotelTextToBulgarian(parsed = {}) {
     name: text(parsed.name),
     url: text(parsed.url),
     sourceLinks: safeArray(parsed.sourceLinks),
-    stars: text(parsed.stars),
+    stars: presentationViewModel.numericStars(parsed),
+    ...(["hotel", "apartment"].includes(parsed.accommodationType) ? { accommodationType: parsed.accommodationType } : {}),
     area: text(parsed.area || parsed.location || parsed.address),
     distance: text(parsed.distance)
       .replace(/km from city center/i, "км от центъра")
@@ -6255,9 +6270,7 @@ function normalizeHotelTextToBulgarian(parsed = {}) {
     meal: translateKnown(parsed.meal),
     price: normalizeHotelMoney(parsed).price,
     currency: normalizeHotelMoney(parsed).currency,
-    roomsLeft: text(parsed.roomsLeft)
-      .replace(/rooms? left/i, "оставащи стаи")
-      .replace(/only/i, "само"),
+    roomsLeft: presentationViewModel.normalizeRoomsLeft(parsed.roomsLeft),
     description: text(parsed.description || parsed.amenities || parsed.rating)
   };
 }
@@ -6295,9 +6308,8 @@ function enrichHotelImportFallbacks(hotel = {}, parsed = {}, destination = "") {
   if (!enriched.distance && /city center|centre|center|център/i.test(address)) {
     enriched.distance = address;
   }
-  if (!enriched.roomsLeft && /rooms? left|only\s+\d+|остава/i.test(`${parsed.roomsLeft || ""} ${parsed.description || ""}`)) {
-    enriched.roomsLeft = String(parsed.roomsLeft || "").trim();
-  }
+  enriched.roomsLeft = presentationViewModel.normalizeRoomsLeft(hotel.roomsLeft)
+    || presentationViewModel.normalizeRoomsLeft(parsed.roomsLeft);
   if (!enriched.description) {
     enriched.description = [
       rating ? `Рейтинг: ${rating}.` : "",
@@ -6361,7 +6373,7 @@ function projectOfferNotices(offer) {
 }
 
 function clientBaggageProjection(offer) {
-  const copy = {...offer};
+  const copy = withNormalizedHotelAvailability(offer);
   for (const key of ["flights","flightOptions"]) if (Array.isArray(copy[key])) copy[key] = copy[key].map(({ importSelection, importedFlightPrice, ...flight })=>({...flight,baggage:presentationViewModel.baggageLabel(flight.baggage)}));
   if (copy.proposalInput?.flight) copy.proposalInput = {...copy.proposalInput,flight:{...copy.proposalInput.flight,baggage:presentationViewModel.baggageLabel(copy.proposalInput.flight.baggage)}};
   return copy;
@@ -8133,7 +8145,7 @@ async function renderOfferHtml(offer, options = {}) {
             ? presentationViewModel.compactMealLabel(hotel.meal) : presentationViewModel.paidMealText(hotel.meal)))}</div>
           <div><strong>Хотелска заетост</strong><br>${escapeHtml(hotelOccupancyQa.label(hotel.occupancy))}</div>
           <div><strong>Локация</strong><br>${escapeHtml(detailValue(cleanBrochureLocation(hotel.area, destinationName)))}</div>
-          <div><strong>Наличност</strong><br>${escapeHtml(detailValue(hotel.roomsLeft))}</div>
+          <div><strong>Наличност</strong><br>${escapeHtml(detailValue(presentationViewModel.roomsLeftLabel(hotel.roomsLeft)))}</div>
         </div>
 
         <p>${escapeHtml(description)}</p>
@@ -9502,7 +9514,7 @@ app.put("/api/offers/:id", requireCapability("offers.update"), async (req, res) 
       };
 
       if (!Object.hasOwn(req.body, "proposalInput")) {
-        updated.proposalInput = previous.proposalInput;
+        updated.proposalInput = previous.proposalInput && withNormalizedHotelAvailability(previous.proposalInput);
         updated.proposalTemplate = previous.proposalTemplate;
       }
       if (!Object.hasOwn(req.body, "validationWarnings")) {
@@ -10530,6 +10542,7 @@ const GEMINI_HOTEL_SCHEMA = { type: "object", required: [
   ...GEMINI_HOTEL_PRICE_SCHEMA.properties,
   ...Object.fromEntries("name stars area distance room meal mealSourceText roomsLeft description address location rating ratePlan priceLabel".split(" ")
     .map(field => [field, { type: "string" }])),
+  accommodationType: { type: "string", enum: ["hotel", "apartment", "unknown"] },
   amenities: { type: "array", items: { type: "string" } },
   pageKind: { type: "string", enum: ["property", "checkout", "unknown"] },
   priceRole: { type: "string" },
@@ -12048,6 +12061,7 @@ Return ONLY strict JSON:
 {
   "name": "",
   "stars": "",
+  "accommodationType": "unknown",
   "area": "",
   "distance": "",
   "room": "",
@@ -12080,6 +12094,9 @@ Rules:
 - inspect small or raised cents next to the large integer; if the total is not readable, return price 0 and priceText "" so the operator can review it
 - return all human-readable fields in Bulgarian: area, distance, room, meal, roomsLeft, description
 - keep hotel name as the original brand/name if visible
+- stars is only an explicitly visible official hotel star category (a single digit 1–5); never use apartment categories, guest scores, or platform quality badges
+- accommodationType describes the property as a whole; return "unknown" if it is unclear
+- roomsLeft is only a visible remaining count as digits, "available", "sold out", or "" when unknown; never return placeholders, markup, or explanations
 - area should include visible city/address/area, not empty when an address is visible
 - mealSourceText must quote the exact visible conditions for this selected room/rate: included meals, explicitly paid breakfast/dinner/other meals, exclusions, mixed meal conditions, or room-only; preserve every visible charge amount and currency verbatim; otherwise use ""
 - meal must preserve the evidenced meal conditions, including paid qualifiers, amounts, currencies and exclusions; a paid meal is not included in the base rate, even if the source also says "included"
