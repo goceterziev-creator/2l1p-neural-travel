@@ -211,6 +211,9 @@ function groupSmartHotelScreenshots(records) {
     if (!item.auto || item.conflict) continue;
     const { property } = item;
     for (const option of item.exact) {
+      if (!["hotel", "apartment"].includes(option.accommodationType) && ["hotel", "apartment"].includes(property.accommodationType)) {
+        option.accommodationType = property.accommodationType;
+      }
       for (const field of ["stars", "area", "location", "description"]) {
         if (field === "stars" && (option.propertyRate || option.classificationProvenance?.kind === "operator-correction")) continue;
         option[field] ||= property[field];
@@ -226,7 +229,9 @@ function groupSmartHotelScreenshots(records) {
     propertyReview: propertyReview.filter(item => !item.auto || item.conflict).map(({ property, candidates, conflict }) => ({
       sourceId: property.sourceId, name: property.name, address: property.address,
       candidateSourceIds: candidates.map(item => item.sourceId), conflict: Boolean(conflict),
-      stars: property.stars, description: property.description, transferOnRequest: property.transferOnRequest,
+      stars: property.stars,
+      ...(["hotel", "apartment"].includes(property.accommodationType) ? { accommodationType: property.accommodationType } : {}),
+      description: property.description, transferOnRequest: property.transferOnRequest,
       ...(conflicts.has(property) ? { conflictFields: conflicts.get(property), room: property.room, ratePlan: property.ratePlan,
         stayDates: property.stayDates, occupancy: property.occupancy, priceText: property.priceEvidence?.text } : {})
     }))
