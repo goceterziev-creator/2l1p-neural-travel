@@ -446,3 +446,48 @@ test("commercial transport is consistent in client HTML and both PDF modes", asy
     }
   }
 });
+
+test("commercial transport uses component prices only when pricing amounts are missing", async () => {
+  const { renderMultiHotelProposal } = require("../gt63-core/renderers/multi-hotel");
+  const { renderPrintProposal } = require("../gt63-core/renderers/print-presentation");
+  const source = offerFixture();
+  source.flights[0].price = source.flightPrice = 246.03;
+  const baseline = buildLegacyOfferPrintInput(source);
+  const documents = [
+    ["HTML", input => renderMultiHotelProposal(input)],
+    ["Selected PDF", input => renderPrintProposal(input, { mode: "selected" })],
+    ["Comparison PDF", input => renderPrintProposal(input, { mode: "comparison" })]
+  ];
+  const cases = [
+    ["zero flight", { flightAmount: 0 }, false, true],
+    ["zero transfer", { transferAmount: 0 }, true, false],
+    ["missing amounts", {}, true, true]
+  ];
+  const browser = await puppeteer.launch({ headless: true, pipe: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  try {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on("request", request => void request.abort());
+    for (const [scenario, amounts, flightIncluded, transferIncluded] of cases) {
+      const input = {
+        ...baseline, transfer: { price: 80, route: "MXP → Synthetic Hotel" },
+        pricing: { currency: "EUR", ...amounts }
+      };
+      for (const [label, render] of documents) {
+        const html = render(input);
+        await page.setContent(html);
+        const output = label === "HTML"
+          ? await page.$eval("body", node => node.innerText)
+          : require("node:child_process").execFileSync("pdftotext", ["-", "-"], {
+            input: Buffer.from(await page.pdf({ format: "A4", preferCSSPageSize: true })), encoding: "utf8"
+          });
+        const text = output.replace(/\s+/gu, " ").toLocaleLowerCase("bg-BG");
+        assert.equal(text.includes("самолетни билети"), flightIncluded, `${scenario}: ${label} flight`);
+        assert.equal(text.includes("включен в офертната цена"), transferIncluded, `${scenario}: ${label} transfer`);
+        if (!transferIncluded) assert.match(text, /външен трансфер[\s·:—-]+за потвърждение/u, `${scenario}: ${label} pending`);
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});

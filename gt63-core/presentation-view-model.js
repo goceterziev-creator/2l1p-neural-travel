@@ -332,9 +332,9 @@
     const { pricing = {}, flight = {}, transfer = {} } = input;
     const flightDetails = flight && (flight.airline || flight.route ||
       asArray(flight.outboundSegments).length || asArray(flight.inboundSegments).length);
-    const flightIncluded = Boolean(flightDetails && amount(pricing.flightAmount || flight?.price));
+    const flightIncluded = Boolean(flightDetails && amount(pricing.flightAmount ?? flight?.price));
     const service = transfer || {};
-    const priced = amount(pricing.transferAmount || service.price) > 0;
+    const priced = amount(pricing.transferAmount ?? service.price) > 0;
     const explicit = service.included === true;
     const route = text(service.route || service.description, "");
     const status = text(service.status || service.type || service.note, "");
