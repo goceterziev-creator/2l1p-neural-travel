@@ -12,6 +12,7 @@ const { once } = require("node:events");
 const { test } = require("node:test");
 const puppeteer = require("puppeteer");
 const sharp = require("sharp");
+const { buildLegacyOfferPrintInput } = require("../gt63-core/legacy-offer-print-input");
 const { offerRecordVersion } = require("../server/offer-record-version");
 
 test("saved hotel controls produce three distinct PDFs without editing the offer", { timeout: 120000 }, async t => {
@@ -66,7 +67,12 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
       { ...hotels[2], id: "unique-hotel", name: "Juniper House" }
     ]
   };
-  const db = { offers: [offer, ambiguousOffer], users: ["QA", "OTHER"].map(id => ({
+  const snapshotOffer = { ...offer, id: "QA-STALE-PRESENTATION" };
+  snapshotOffer.proposalInput = buildLegacyOfferPrintInput(snapshotOffer);
+  snapshotOffer.proposalInput.hotelOptions[0] = {
+    ...snapshotOffer.proposalInput.hotelOptions[0], name: "Old Snapshot Hotel"
+  };
+  const db = { offers: [offer, ambiguousOffer, snapshotOffer], users: ["QA", "OTHER"].map(id => ({
     id, agencyId: id, role: "admin", name: id, email: `${id}@example.test`
   })), activities: [] };
   fs.writeFileSync(dbFile, JSON.stringify(db));
@@ -74,7 +80,7 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
   const harness = new Module(filename, module);
   harness.filename = filename;
   harness.paths = Module._nodeModulePaths(path.dirname(filename));
-  harness._compile(fs.readFileSync(filename, "utf8") + "\nmodule.exports.fixtureApp = app;\n", filename);
+  harness._compile(fs.readFileSync(filename, "utf8") + "\nmodule.exports.fixtureApp = app; module.exports.fixtureProjection = clientProposalProjection;\n", filename);
   app = harness.exports.fixtureApp;
   const before = JSON.parse(fs.readFileSync(dbFile, "utf8"));
 
@@ -171,6 +177,25 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
   assert.match(available[3].text, /Juniper House.*PDF за този хотел/);
   assert.equal(await page.$eval('.workspace-asset-card[href*="/pdf"]', link => link.textContent.trim()), "DocumentCurrent PDF");
 
+  await t.test("a stale presentation name disables the link even when its saved ID is unique", async () => {
+    const stored = before.offers.find(item => item.id === snapshotOffer.id);
+    const [projected] = harness.exports.fixtureProjection(stored, {}, true).selection.hotelOptions;
+    assert.equal(projected.id, stored.hotels[0].id);
+    assert.equal(projected.name, "Old Snapshot Hotel");
+    assert.equal(stored.hotels[0].name, "Amber Lodge");
+
+    await page.evaluate(id => openOfferWorkspace(id), stored.id);
+    await page.waitForFunction(selector => document.querySelectorAll(selector).length === 3, { timeout: 10000 }, rows);
+    const links = await page.$$eval(rows, items => items.map(row => ({
+      text: row.textContent,
+      href: row.querySelector("a")?.getAttribute("href") ?? null
+    })));
+    assert.equal(links[0].href, null);
+    assert.match(links[0].text, /Amber Lodge.*липсва уникален записан ID/);
+    assert.equal(new URL(links[1].href, origin).searchParams.get("selectedHotelId"), stored.hotels[1].id);
+    assert.equal(new URL(links[2].href, origin).searchParams.get("selectedHotelId"), stored.hotels[2].id);
+  });
+
   const pdfUrl = `${origin}/api/offers/${offer.id}/pdf?mode=selected`;
   const invalid = await fetch(pdfUrl + "&selectedHotelId=unknown");
   assert.equal(invalid.status, 400);
@@ -183,6 +208,6 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
   const { pdfDownloads, updatedAt, ...saved } = after.offers[0];
   assert.equal(pdfDownloads, 3);
   assert.ok(updatedAt);
-  assert.deepEqual({ ...after, offers: [saved, after.offers[1]] }, before);
+  assert.deepEqual({ ...after, offers: [saved, ...after.offers.slice(1)] }, before);
   assert.equal(offerRecordVersion(after.offers[0]), offerRecordVersion(offer));
 });

@@ -9385,7 +9385,8 @@ function savedSelectedPdfOptions(offer) {
     // A fallback in another PDF choice can still collide with a real saved ID.
     const index = stableId ? resolvedIds.indexOf(id) : -1;
     const selectedHotelId = index >= 0 && choices[index].id === id && resolvedIds.lastIndexOf(id) === index &&
-      saved.filter(item => String(item.id ?? "").trim() === id).length === 1 ? id : null;
+      saved.filter(item => String(item.id ?? "").trim() === id).length === 1 &&
+      hotelOccupancyQa.matchingSavedHotel(choices[index], offer) === hotel ? id : null;
     return { name: hotel.name, room: hotel.room, selectedHotelId };
   });
 }
