@@ -502,7 +502,6 @@
       label: payload.label,
       name: payload.name,
       priceDisplay: payload.priceDisplay,
-      hotelPriceDisplay: payload.hotelPriceDisplay,
       whatsappUrl: payload.whatsappUrl,
       image: firstHotelImage(hotel, input),
       images,
@@ -586,7 +585,6 @@
           <div class="v11-option-price">
             <span>&#1054;&#1073;&#1097;&#1072; &#1082;&#1083;&#1080;&#1077;&#1085;&#1090;&#1089;&#1082;&#1072; &#1094;&#1077;&#1085;&#1072;</span>
             <strong>${escapeHtml(payload.priceDisplay)}</strong>
-            <small>&#1061;&#1086;&#1090;&#1077;&#1083;: ${escapeHtml(payload.hotelPriceDisplay)}</small>
           </div>
           <div class="v11-option-actions">
             ${payload.url ? `<a href="${escapeHtml(payload.url)}" target="_blank" rel="noreferrer">&#1042;&#1080;&#1078; &#1093;&#1086;&#1090;&#1077;&#1083;&#1072;</a>` : ""}
