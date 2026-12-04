@@ -513,7 +513,7 @@ function isPublicApiRequest(req) {
   if (req.method === "GET" && req.path.startsWith("/offers/view/")) return true;
   if (req.method === "GET" && /^\/offers\/[^/]+\/print$/.test(req.path)) return true;
   if (req.method === "GET" && /^\/offers\/[^/]+\/pdf$/.test(req.path)) return true;
-  if (req.method === "POST" && /^\/offers\/[^/]+\/(click|book)$/.test(req.path)) return true;
+  if (req.method === "POST" && /^\/offers\/[^/]+\/click$/.test(req.path)) return true;
   return false;
 }
 
@@ -9778,27 +9778,6 @@ app.post("/api/offers/:id/click", async (req, res) => {
     res.json(response);
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message || "Offer click update failed", details: err.details || null });
-  }
-});
-
-app.post("/api/offers/:id/book", async (req, res) => {
-  try {
-    let response;
-    await mutateDb((db) => {
-      const offer = db.offers.find((o) => o.id === req.params.id);
-      if (!offer) throw routeError("Offer not found", 404);
-
-      assertClientStatusSafety({ ...offer, status: "booked" });
-      offer.editorialRevision = Number(offer.editorialRevision || 0) + 1;
-      offer.status = "booked";
-      offer.bookedAt = new Date().toISOString();
-      offer.updatedAt = new Date().toISOString();
-      response = { success: true, offer };
-      return db;
-    });
-    res.json(response);
-  } catch (err) {
-    res.status(err.status || 500).json({ error: err.message || "Offer booking failed", details: err.details || null });
   }
 });
 

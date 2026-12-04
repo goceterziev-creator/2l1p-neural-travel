@@ -75,6 +75,7 @@ return {clientName:'QA ONLY',destination:'Rome',travelDates:kind==='old'?'16.11 
     if(route.includes('selectedHotelId=b'))assert(r.text.includes('QA Beta'));
    }
    if(route.includes('/view/')){
+    if(kind==='valid')assert.match(r.text,/https:\/\/wa\.me\/\d+\?text=/);
     if(!flightValid)assert(r.text.includes('Датите на полетите предстои да бъдат потвърдени.'));
     if(kind==='occupancy'||kind==='mixed')assert(r.text.includes('непотвърдена заетост'));
    }
@@ -102,7 +103,7 @@ return {clientName:'QA ONLY',destination:'Rome',travelDates:kind==='old'?'16.11 
   if(!valid){
    const error=flightValid?'AYA_HOTEL_OCCUPANCY_BLOCKED':'AYA_FLIGHT_DATE_BLOCKED';
    const writeError=consistencyInvalid?'AYA_FLIGHT_DATA_CONFLICT':error;
-   const denied=[...['ready','sent','booked'].map(status=>[url+'/status','PATCH',{status}]),...['ready','sent','booked'].map(status=>[url,'PUT',{...detail.data.offer,status,expectedVersion:detail.data.offerVersion}]),[url+'/book','POST',{}]];
+   const denied=[...['ready','sent','booked'].map(status=>[url+'/status','PATCH',{status}]),...['ready','sent','booked'].map(status=>[url,'PUT',{...detail.data.offer,status,expectedVersion:detail.data.offerVersion}])];
    if(!flightValid)denied.push([url+'/click','POST',{}]);
    for(const [route,method,body] of denied){const before=snapshot(),r=await http(route,method,body);assert.equal(r.status,422);assert.equal(r.data.error,(method==='PUT'?writeError:error),JSON.stringify(r.data));assert.equal(snapshot(),before);log(kind+' denied '+method+' '+route,{status:422,error:method==='PUT'?writeError:error,noMutation:true});}
    for(const status of ['ready','sent','booked']){const before=snapshot(),r=await http('/api/offers','POST',{...payload,status});assert.equal(r.status,422);assert.equal(r.data.error,writeError);assert.equal(snapshot(),before);}
