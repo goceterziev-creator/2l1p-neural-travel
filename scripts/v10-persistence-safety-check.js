@@ -40,7 +40,6 @@ const requiredRoutePatterns = [
   /app\.patch\("\/api\/offers\/:id\/status"[\s\S]*?await mutateDb/,
   /app\.patch\("\/api\/offers\/:id\/warnings"[\s\S]*?await mutateDb/,
   /app\.post\("\/api\/offers\/:id\/click"[\s\S]*?await mutateDb/,
-  /app\.post\("\/api\/offers\/:id\/book"[\s\S]*?await mutateDb/,
   /app\.get\("\/api\/offers\/view\/:id"[\s\S]*?await mutateDb/
 ];
 

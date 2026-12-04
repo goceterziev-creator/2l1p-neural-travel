@@ -1659,7 +1659,7 @@ async function run() {
         ["/api/offers","POST",{...packageData,status:"ready"}],
         [route,"PUT",{...before.offer,status:"sent",expectedVersion:before.offerVersion}],
         ...["ready","sent","booked"].map(status=>[route+"/status","PATCH",{status}]),
-        [route+"/book","POST"], [route+"/click","POST"], ["/api/offers/view/"+offerId,"GET"],
+        [route+"/click","POST"], ["/api/offers/view/"+offerId,"GET"],
         [route+"/print?selectedHotelId=caro-qa","GET"], [route+"/print?mode=comparison","GET"],
         [route+"/pdf?selectedHotelId=caro-qa","GET"]
       ]) {

@@ -35,7 +35,7 @@ function pass(name,result){rows.push({name,result:'PASS',...result});console.log
  const src=fs.readFileSync(root+'/scripts/print-presentation-route-regression.js','utf8'),pdfTools=vm.createContext({zlib:require('zlib')});vm.runInContext(src.slice(src.indexOf('function flateStreams('),src.indexOf('function assertValidPdf(')),pdfTools);const text=pdfTools.extractPdfText(pdf.bytes).compactText;for(const value of ['2098','FR625','FR626','13:25','14:15','12:25','15:10'])assert(text.includes(value));assert(!text.includes('2020'));
  const afterPresentation=record(fixture.id);assert.equal(afterPresentation.clientViews,(beforePresentation.clientViews||0)+1);assert.equal(afterPresentation.pdfDownloads,(beforePresentation.pdfDownloads||0)+1);for(const key of ['flights','hotels','finalPrice','markupPercent','agencyId','status'])assert.deepEqual(afterPresentation[key],beforePresentation[key]);current=await request(url);assert.equal(current.data.offerVersion,version);pass('HTML / print / real PDF consistency and telemetry',{html:200,print:200,pdf:200,clientViewsDelta:1,pdfDownloadsDelta:1,editorialVersionUnchanged:true});
  const historical={...fixture,id:undefined,flights:[consistency.resolve(fixture.flights[0],'segments')]};const created=await request('/api/offers','POST',historical);assert.equal(created.status,200);const historyId=created.data.offer.id;assert.equal(record(historyId).flights[0].outboundSegments[0].departure,'2020-11-16T13:25');
- for(const status of ['ready','sent','booked']){const before=snapshot(),r=await request('/api/offers/'+historyId+'/status','PATCH',{status});assert.equal(r.status,422);assert.equal(r.data.error,'AYA_FLIGHT_DATE_BLOCKED');assert.equal(snapshot(),before);}const bookBefore=snapshot(),book=await request('/api/offers/'+historyId+'/book','POST',{});assert.equal(book.status,422);assert.equal(snapshot(),bookBefore);pass('historical2020 never rewritten; status and alternate book safety intact',{createDraft:200,storedYear:2020,ready:422,sent:422,booked:422,alternateBook:422});
+ for(const status of ['ready','sent','booked']){const before=snapshot(),r=await request('/api/offers/'+historyId+'/status','PATCH',{status});assert.equal(r.status,422);assert.equal(r.data.error,'AYA_FLIGHT_DATE_BLOCKED');assert.equal(snapshot(),before);}pass('historical2020 never rewritten; status safety intact',{createDraft:200,storedYear:2020,ready:422,sent:422,booked:422});
  const unconfirmed={...fixture,id:undefined,flights:[reviewed],hotels:fixture.hotels.map(h=>({...h,occupancy:{...h.occupancy,confirmed:false}}))};const un=await request('/api/offers','POST',unconfirmed);assert.equal(un.status,200);for(const status of ['ready','sent','booked']){const before=snapshot(),r=await request('/api/offers/'+un.data.offer.id+'/status','PATCH',{status});assert.equal(r.status,422);assert.equal(r.data.error,'AYA_HOTEL_OCCUPANCY_BLOCKED');assert.equal(snapshot(),before);}pass('independent occupancy gate remains unchanged',{ready:422,sent:422,booked:422});
  // The editor supplies an unclassified transfer note even though the server
  // already produces the material CIA advisory. Explicitly review that copy.
@@ -45,7 +45,34 @@ function pass(name,result){rows.push({name,result:'PASS',...result});console.log
  assert.match(transferNotice.message,/валидно летище за Рим/);
  const decision=await request(url+'/notice-classification','PATCH',{expectedVersion:reopenedForReview.offerVersion,noticeId:transferNotice.id,classification:'INTERNAL_DIAGNOSTIC'});
  assert.equal(decision.status,200,decision.text);
+ const summary = '/api/offers/stats/summary';
+ const statsBefore = await request(summary);
+ assert.equal(statsBefore.status, 200);
+ const beforeBook = snapshot();
+ const anonymousBook = await request(url + '/book', 'POST', undefined, '');
+ assert.equal(anonymousBook.status, 401);
+ assert.deepEqual(Object.keys(anonymousBook.data), ['error']);
+ for (const auth of [cookie, other]) {
+  const removed = await request(url + '/book', 'POST', undefined, auth);
+  assert.equal(removed.status, 404);
+  assert.equal(removed.data?.offer, undefined);
+  assert.doesNotMatch(removed.text, /bookedRevenue|markupPercent|flightPrice|editorialRevision/);
+ }
+ assert.equal((await request(summary, 'GET', undefined, '')).status, 401);
+ assert.equal((await request(url + '/status', 'PATCH', {status:'booked'}, '')).status, 401);
+ assert.equal((await request(url + '/status', 'PATCH', {status:'booked'}, other)).status, 403);
+ assert.equal(snapshot(), beforeBook);
+ pass('removed book route and protected statistics', {anonymous:401, operator:404, otherAgency:404, noMutation:true, noCommercialData:true});
  for(const status of ['ready','sent','booked'])assert.equal((await request(url+'/status','PATCH',{status})).status,200);pass('valid coherent future flight permits existing workflow',{ready:200,sent:200,booked:200});
+ const sold = (await request(url)).data.offer;
+ assert.equal(sold.status, 'booked');
+ assert.ok(sold.bookedAt);
+ const statsAfter = await request(summary);
+ assert.equal(statsAfter.status, 200);
+ const revenue = Number(sold.finalPrice || sold.price);
+ assert.ok(revenue > 0);
+ assert.equal(statsAfter.data.bookedRevenue, Number((statsBefore.data.bookedRevenue + revenue).toFixed(2)));
+ pass('operator sale updates agency revenue', {status:200, bookedRevenue:statsAfter.data.bookedRevenue});
  const clockId='SYNTHETIC-CLOCK-ONLY',clockOffer=structuredClone(fixture);clockOffer.id=clockId;clockOffer.travelDates='16.11.2099 - 20.11.2099';
  for(const segment of [...clockOffer.flights[0].outboundSegments,...clockOffer.flights[0].inboundSegments,...clockOffer.flights[0].segments])for(const side of ['departure','arrival'])segment[side]=segment[side].match(/\d{2}:\d{2}/)[0];
  const clockDb=JSON.parse(snapshot());clockDb.offers.push(clockOffer);fs.writeFileSync(dbfile,JSON.stringify(clockDb));

@@ -36,7 +36,7 @@ function setup() {
   });
   vm.runInContext(section('let mutationQueue = Promise.resolve();', 'function routeError('), ctx);
   vm.runInContext(section('app.get("/api/offers/:id",', 'app.post("/api/offers",') + section('app.put("/api/offers/:id",', '// Two explicit operations;'), ctx);
-  vm.runInContext(section('app.post("/api/offers/:id/click",', 'app.post("/api/offers/:id/book",') + section('app.get("/api/offers/view/:id",', 'app.get("/api/offers/:id/print",'), ctx);
+  vm.runInContext(section('app.post("/api/offers/:id/click",', 'app.post("/api/import",') + section('app.get("/api/offers/view/:id",', 'app.get("/api/offers/:id/print",'), ctx);
   // Execute the actual initial guard and post-generation accounting without launching Chrome.
   const pdfPrefix = section('app.get("/api/offers/:id/pdf",', '  const printUrl = new URL(');
   const pdfAccounting = section('    // Async PDF generation can cross UTC midnight.', '    res.setHeader("Content-Type", "application/pdf");');
