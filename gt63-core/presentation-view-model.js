@@ -328,12 +328,34 @@
     return [String(route || "").trim(), safeStatus].filter(Boolean).join(". ");
   }
 
+  function packageTransport(input = {}) {
+    const { pricing = {}, flight = {}, transfer = {} } = input;
+    const flightDetails = flight && (flight.airline || flight.route ||
+      asArray(flight.outboundSegments).length || asArray(flight.inboundSegments).length);
+    const flightIncluded = Boolean(flightDetails && amount(pricing.flightAmount || flight?.price));
+    const service = transfer || {};
+    const priced = amount(pricing.transferAmount || service.price) > 0;
+    const explicit = service.included === true;
+    const route = text(service.route || service.description, "");
+    const status = text(service.status || service.type || service.note, "");
+    const detail = serviceSafeTransferSummary(route, status, service);
+    const externalTransfer = priced || explicit || detail ? {
+      label: "Външен трансфер",
+      state: explicit ? "included" : priced ? "quoted" : "pending",
+      value: [
+        priced || explicit ? "Включен в офертната цена" : "За потвърждение",
+        detail
+      ].filter(Boolean).join(". ")
+    } : null;
+    return { flightIncluded, externalTransfer };
+  }
+
   function hotelBookingFacts(hotel = {}) {
     const nights = hotel.nights;
     return [
       ...(Number.isSafeInteger(nights) && nights > 0 ? [["Престой", `${nights} ${nights === 1 ? "нощувка" : "нощувки"}`]] : []),
       ...(hotel.nonRefundable === true ? [["Условия на тарифата", "Невъзвръщаема тарифа"]] : []),
-      ...(hotel.transferOnRequest === true ? [["Летищен трансфер", "При заявка, извън включените услуги"]] : [])
+      ...(hotel.transferOnRequest === true ? [["Хотелски трансфер", "При заявка, извън включените услуги"]] : [])
     ];
   }
 
@@ -646,6 +668,7 @@
     mealSafeDescription,
     serviceSafeDescription,
     serviceSafeTransferSummary,
+    packageTransport,
     dateRangeNights,
     heroFacts,
     hotelIdentity,

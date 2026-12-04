@@ -206,20 +206,19 @@
 
   function packageIncludes(input = {}, selectedHotel = {}) {
     const flight = input.flight || {};
-    const transfer = input.transfer || {};
+    const { flightIncluded, externalTransfer } = presentationViewModel.packageTransport(input);
     const items = [];
     const add = (label, condition) => {
       if (condition) items.push(label);
     };
 
-    add("Самолетни билети", Boolean(flight.airline || flight.route || flight.outboundSegments?.length || flight.inboundSegments?.length));
+    add("Самолетни билети", flightIncluded);
     add("Настаняване", Boolean(selectedHotel.name || selectedHotel.room || selectedHotel.area));
     add(`Изхранване: ${resolvedMealPlan(selectedHotel)}`, Boolean(selectedHotel.name || selectedHotel.room || selectedHotel.area || selectedHotel.meal || selectedHotel.board));
-    add("Летищен трансфер", Boolean(transfer.included || transfer.type || transfer.status || transfer.price > 0));
+    add("Външен трансфер — включен в офертната цена", externalTransfer && externalTransfer.state !== "pending");
     add(`Багаж: ${localizeClientText(presentationViewModel.baggageLabel(flight.baggage))}`, Boolean(flight.baggage) && presentationViewModel.baggageLabel(flight.baggage) !== "Багажът подлежи на потвърждение");
     add("Медицинска застраховка", /insurance|застрах/i.test(String(input.notes || input.content?.notes || "")));
     add("Курортни такси", /tax|taxes|resort/i.test(String(selectedHotel.description || selectedHotel.notes || "")));
-    add("Частен трансфер", /private|частен/i.test(String(transfer.type || transfer.status || transfer.note || "")));
     add("Съдействие за виза", /visa|виза/i.test(String(input.notes || input.content?.notes || "")));
 
     return [...new Set(items)];
@@ -423,7 +422,7 @@
     const flight = input.flight || {};
     const outbound = flight.outboundSegments || [];
     const inbound = flight.inboundSegments || [];
-    const transfer = input.transfer || {};
+    const { externalTransfer } = presentationViewModel.packageTransport(input);
     const destinationName = text(input.destination?.name || input.destination?.requested || input.content?.heroTitle, "");
     const items = [];
     const add = (label, title, detail, className = "") => {
@@ -443,8 +442,8 @@
         destinationName ? `Пристигане в ${destinationName}` : "Пристигане",
         [arrivalTime, arrivalPlace].filter(Boolean).join("\n")
       );
-      if (transfer.included || transfer.type || transfer.status || transfer.price > 0) {
-        add("Трансфер", "Трансфер след пристигане", transfer.route || transfer.description || transfer.status || transfer.type);
+      if (externalTransfer) {
+        add("Трансфер", externalTransfer.label, externalTransfer.value);
       }
     } else if (flight.route) {
       add("Полет", `Маршрут ${text(flight.route)}`, text(flight.airline, ""));
@@ -630,7 +629,8 @@
   }
 
   function transferSummary(input = {}, selectedHotel = {}) {
-    const transfer = input.transfer || {};
+    const { externalTransfer } = presentationViewModel.packageTransport(input);
+    if (externalTransfer) return localizeClientText(externalTransfer.value);
     const destinationText = [
       input.destination?.name,
       input.destination?.requested,
@@ -639,21 +639,17 @@
       input.content?.heroTitle
     ].filter(Boolean).join(" ");
     const needsIslandTransfer = /maldives|maldive|\u043c\u0430\u043b\u0434\u0438\u0432/i.test(destinationText);
-    const status = text(
-      transfer.status || transfer.included || transfer.note,
-      needsIslandTransfer
-        ? "\u041d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c \u0442\u0440\u0430\u043d\u0441\u0444\u0435\u0440: speedboat / seaplane / domestic flight, \u0437\u0430 \u043f\u043e\u0442\u0432\u044a\u0440\u0436\u0434\u0435\u043d\u0438\u0435"
-        : "\u0417\u0430 \u043f\u043e\u0442\u0432\u044a\u0440\u0436\u0434\u0435\u043d\u0438\u0435"
-    );
-    const route = text(transfer.route || transfer.description, "\u041b\u0435\u0442\u0438\u0449\u0435 \u2192 \u043c\u044f\u0441\u0442\u043e \u0437\u0430 \u043d\u0430\u0441\u0442\u0430\u043d\u044f\u0432\u0430\u043d\u0435 \u2192 \u043b\u0435\u0442\u0438\u0449\u0435");
-    return localizeClientText(presentationViewModel.serviceSafeTransferSummary(route, status, transfer));
+    return needsIslandTransfer
+      ? "Необходим трансфер: speedboat / seaplane / domestic flight, за потвърждение"
+      : "";
   }
 
   function transferBlock(input = {}, selectedHotel = {}) {
     const summary = transferSummary(input, selectedHotel);
+    if (!summary) return "";
     return `
       <section class="v11-card v11-transfer-card">
-        <p class="v11-kicker">&#1058;&#1088;&#1072;&#1085;&#1089;&#1092;&#1077;&#1088;</p>
+        <p class="v11-kicker">Външен трансфер</p>
         <h4>${escapeHtml(summary.split(". ")[0])}</h4>
         <p>${escapeHtml(summary.split(". ").slice(1).join(". ") || "\u0418\u043d\u0444\u043e\u0440\u043c\u0430\u0446\u0438\u044f\u0442\u0430 \u0437\u0430 \u0442\u0440\u0430\u043d\u0441\u0444\u0435\u0440 \u0449\u0435 \u0431\u044a\u0434\u0435 \u043f\u043e\u0442\u0432\u044a\u0440\u0434\u0435\u043d\u0430 \u043f\u0440\u0435\u0434\u0438 \u0440\u0435\u0437\u0435\u0440\u0432\u0430\u0446\u0438\u044f.")}</p>
       </section>

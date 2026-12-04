@@ -7993,8 +7993,11 @@ async function renderOfferHtml(offer, options = {}) {
     }
   ];
 
+  const legacyDocumentInput = buildLegacyOfferPrintInput(offer);
+  const { flightIncluded, externalTransfer } = presentationViewModel.packageTransport(legacyDocumentInput);
   const included = [
-    flights.length ? "Полет включен" : "",
+    flightIncluded ? "Самолетни билети" : "",
+    externalTransfer && externalTransfer.state !== "pending" ? `${externalTransfer.label} — ${externalTransfer.value}` : "",
     hotels.length ? "Хотел включен" : "",
     "Крайна клиентска цена",
     "Подбрано от AYA Travel"
@@ -8061,7 +8064,7 @@ async function renderOfferHtml(offer, options = {}) {
     : toNumber(offer.flightPrice, 0);
   const transferOptionBase = toNumber(offer.transferPrice, 0);
   const markupMultiplier = 1 + toNumber(offer.markupPercent, 0) / 100;
-  const optionPriceAdjustment = Number(buildLegacyOfferPrintInput(offer).pricing.packageAdjustmentAmount || 0);
+  const optionPriceAdjustment = Number(legacyDocumentInput.pricing.packageAdjustmentAmount || 0);
   const hotelOptionPrices = orderedHotels.map((hotel) => {
     const hotelPrice = toNumber(hotel.price, 0);
     const calculatedOptionPrice = (flightOptionBase + hotelPrice + transferOptionBase) * markupMultiplier + optionPriceAdjustment;

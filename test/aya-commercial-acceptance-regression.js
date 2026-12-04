@@ -334,3 +334,115 @@ test("checkout Save and Reopen preserve evidence while accepting confirmed zero-
     assert.equal(digest(fs.readFileSync(path.join(archiveRoot, "original", original.filename))), original.digest);
   }
 });
+
+test("commercial transport is consistent in client HTML and both PDF modes", async () => {
+  const vendorHotel = 308.54;
+  const vendorFlight = 246.03;
+  const vendorTransfer = 80;
+  const source = offerFixture();
+  source.destination = "Synthetic Istanbul";
+  source.travelDates = "19.02.2027 - 22.02.2027";
+  source.flightPrice = source.flights[0].price = vendorFlight;
+  source.flights[0].baggage = "2 carry-on bags 8 kg 55 × 40 × 23 cm";
+  source.flights[0].route = "SOF -> IST / IST -> SOF";
+  source.flights[0].outboundSegments = [{ from: "SOF", to: "IST", flightNumber: "QA1032",
+    departure: "2027-02-19T16:00", arrival: "2027-02-19T18:30" }];
+  source.flights[0].inboundSegments = [{ from: "IST", to: "SOF", flightNumber: "QA1031",
+    departure: "2027-02-22T14:55", arrival: "2027-02-22T15:10" }];
+  source.transferPrice = vendorTransfer;
+  source.hotels = [
+    { ...source.hotels[0], price: vendorHotel, transferOnRequest: true },
+    { ...source.hotels[1], price: 350 }
+  ];
+  source.proposalTemplate = { selected: "multi-hotel" };
+  source.proposalInput = buildLegacyOfferPrintInput(source);
+  const saved = api.normalizeOffer(source);
+  assert.equal(saved.basePrice, 634.57);
+  assert.equal(saved.finalPrice, 666.30);
+  const before = JSON.stringify(saved);
+
+  const price = "666,30 EUR";
+  const flight = "Самолетни билети";
+  const transfer = "Включен в офертната цена";
+  const onRequest = "При заявка, извън включените услуги";
+  const browser = await puppeteer.launch({ headless: true, pipe: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  try {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on("request", request => void request.abort());
+
+    function assertPublicAmounts(value) {
+      const decimal = value.replace(/\s/gu, "").replace(/,/g, ".");
+      assert.doesNotMatch(decimal, /308\.54|246\.03|634\.57|(?<!\d)80(?:\.00)?EUR/iu);
+    }
+
+    const client = await api.renderOfferHtml(saved, { selectedHotelId: "p" });
+    assertPublicAmounts(client);
+    await page.setContent(client);
+    assert.ok((await page.$eval(".js-selected-option-price", node => node.textContent)).includes(price));
+    const included = await page.$eval(".v11-package-summary", node => node.textContent);
+    assert.ok(included.includes(flight) && included.includes("Външен трансфер"));
+    assert.ok(!included.includes(onRequest));
+    assert.match(await page.$eval(".js-selected-booking-facts", node => node.textContent), /Хотелски трансфер.*При заявка/u);
+    await page.click('.v11-prefer-option[data-option-id="a"]');
+    assert.match(await page.$eval(".js-selected-option-price", node => node.textContent), /709,83 EUR/u);
+    assert.ok(!(await page.$eval(".js-selected-booking-facts", node => node.textContent)).includes(onRequest));
+    assert.equal(await page.$eval(".v11-package-summary", node => node.textContent), included);
+    const legacyHtml = await api.renderOfferHtml({ ...saved, proposalInput: null, proposalTemplate: null });
+    assert.ok(legacyHtml.includes(flight) && legacyHtml.includes("Външен трансфер"));
+    assertPublicAmounts(legacyHtml);
+
+    for (const mode of ["selected", "comparison"]) {
+      const print = api.renderGt63PrintOfferHtml(saved, { mode, selectedHotelId: "p" });
+      assertPublicAmounts(print);
+      await page.setContent(print);
+      const buffer = Buffer.from(await page.pdf({ format: "A4", preferCSSPageSize: true }));
+      assert.equal(buffer.subarray(0, 4).toString(), "%PDF");
+      const pdfText = require("node:child_process").execFileSync("pdftotext", ["-", "-"], {
+        input: buffer, encoding: "utf8"
+      }).replace(/\s+/gu, " ");
+      for (const fact of [price, flight, transfer, "Външен трансфер", "Хотелски трансфер", onRequest]) {
+        assert.ok(pdfText.toLocaleLowerCase("bg-BG").includes(fact.toLocaleLowerCase("bg-BG")), `${mode}: ${fact}`);
+      }
+      assert.ok(!pdfText.includes("Двупосочен") && !pdfText.includes("летище →"));
+      if (mode === "comparison") assert.ok(pdfText.includes("709,83 EUR"));
+      assertPublicAmounts(pdfText);
+      console.log(`Commercial consistency ${mode} PDF verified (${buffer.length} bytes)`);
+    }
+  } finally {
+    await browser.close();
+  }
+  assert.equal(JSON.stringify(saved), before);
+
+  const cases = [
+    [{ status: "Airport transfer included", type: "private" }, 0, true, "pending"],
+    [{ route: "IST → Synthetic Hotel" }, 0, true, "pending"],
+    [null, 0, true, null],
+    [null, 0, false, null],
+    [{ included: true, route: "IST → Synthetic Hotel → IST" }, 0, true, "included"]
+  ];
+  for (const [transfer, transferAmount, withFlight, expected] of cases) {
+    const input = {
+      ...saved.proposalInput, transfer,
+      flight: withFlight ? saved.proposalInput.flight : null,
+      pricing: { ...saved.proposalInput.pricing, transferAmount,
+        flightAmount: withFlight ? vendorFlight : 0 }
+    };
+    const services = view.packageTransport(input);
+    assert.equal(services.externalTransfer?.state ?? null, expected);
+    assert.equal(services.flightIncluded, withFlight);
+    const documents = [
+      require("../gt63-core/renderers/multi-hotel").renderMultiHotelProposal(input),
+      ...["selected", "comparison"].map(mode =>
+        require("../gt63-core/renderers/print-presentation").renderPrintProposal(input, { mode }))
+    ];
+    for (const html of documents) {
+      assert.equal(html.includes("Самолетни билети"), withFlight);
+      assert.equal(html.includes("Включен в офертната цена"), expected === "included");
+      assert.ok(html.includes("Хотелски трансфер") && html.includes("извън включените услуги"));
+      if (expected === "pending") assert.match(html, /потвърждение/u);
+      if (expected === "included") assert.ok(html.includes(transfer.route));
+      assert.ok(!html.includes("Airport transfer included"));
+    }
+  }
+});
