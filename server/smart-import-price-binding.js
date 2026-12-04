@@ -165,8 +165,18 @@ function bindOfferPrices({ body, agencyId, intakes, previous, readArchivedHotel,
     }
     if (JSON.stringify(observedIdentity) !== JSON.stringify(hotelIdentity(hotel))) throw invalid(index, "CHECKOUT_HOTEL_RATE_MISMATCH");
     const claimedScope = commercialScope(hotel);
-    const changedFields = Object.keys(claimedScope).filter(field =>
-      JSON.stringify(claimedScope[field]) !== JSON.stringify(record.commercialScope[field]));
+    const boundScope = record.commercialScope;
+    const noAges = ages => ages === null || (Array.isArray(ages) && ages.length === 0);
+    // Compare missing ages without changing the archived occupancy or inferring a child count.
+    const emptyAges = noAges(boundScope.childAges) && noAges(claimedScope.childAges);
+    const completesZeroChildren = boundScope.children === null && hotel.occupancy?.children === 0 &&
+      emptyAges && normalizeOccupancy(hotel.occupancy).confirmed;
+    const equivalentMissingAges = emptyAges && boundScope.children === null && claimedScope.children === null;
+    const changedFields = Object.keys(claimedScope).filter(field => {
+      if (field === "children" && completesZeroChildren) return false;
+      if (field === "childAges" && (equivalentMissingAges || completesZeroChildren)) return false;
+      return JSON.stringify(claimedScope[field]) !== JSON.stringify(boundScope[field]);
+    });
     if (changedFields.length) throw invalid(index, "CHECKOUT_COMMERCIAL_SCOPE_MISMATCH", changedFields);
     const eurPrice = Math.round(record.originalAmount / record.rate * 100) / 100;
     if (hotel.sourcePrice !== record.originalAmount || hotel.sourceCurrency !== record.currency ||
