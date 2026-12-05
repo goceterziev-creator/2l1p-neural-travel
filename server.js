@@ -6405,9 +6405,9 @@ function renderGt63RegistryOfferHtml(offer = {}, options = {}) {
     const pricing = input.pricing || {};
     input.pricing = {
       ...pricing,
-      baseAmount: toNumber(pricing.flightAmount || input.flight?.price, 0)
+      baseAmount: toNumber(pricing.flightAmount ?? input.flight?.price, 0)
         + toNumber(selection.hotel.price, 0)
-        + toNumber(pricing.transferAmount || input.transfer?.price, 0),
+        + toNumber(pricing.transferAmount ?? input.transfer?.price, 0),
       totalAmount: presentationViewModel.optionPackageTotal(selection.hotel, input)
     };
     input.hotelOptions = hotelOptions.map((hotel, index) => ({ ...hotel, selected: index === selection.index }));
@@ -8059,10 +8059,8 @@ async function renderOfferHtml(offer, options = {}) {
   }));
   const hasSelectedHotel = normalizedHotels.some((hotel) => Boolean(hotel.selected));
   const orderedHotels = normalizedHotels.slice().sort((a, b) => Number(Boolean(b.selected)) - Number(Boolean(a.selected)));
-  const flightOptionBase = flights.length
-    ? flights.reduce((sum, flight) => sum + toNumber(flight.price, 0), 0)
-    : toNumber(offer.flightPrice, 0);
-  const transferOptionBase = toNumber(offer.transferPrice, 0);
+  const flightOptionBase = legacyDocumentInput.pricing.flightAmount;
+  const transferOptionBase = legacyDocumentInput.pricing.transferAmount;
   const markupMultiplier = 1 + toNumber(offer.markupPercent, 0) / 100;
   const optionPriceAdjustment = Number(legacyDocumentInput.pricing.packageAdjustmentAmount || 0);
   const hotelOptionPrices = orderedHotels.map((hotel) => {
