@@ -72,7 +72,9 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
   snapshotOffer.proposalInput.hotelOptions[0] = {
     ...snapshotOffer.proposalInput.hotelOptions[0], name: "Old Snapshot Hotel"
   };
-  const db = { offers: [offer, ambiguousOffer, snapshotOffer], users: ["QA", "OTHER"].map(id => ({
+  const singleOffer = { ...offer, id: "QA-SINGLE-HOTEL", hotels: hotels.slice(0, 1) };
+  const pairOffer = { ...offer, id: "QA-TWO-HOTELS", hotels: hotels.slice(0, 2) };
+  const db = { offers: [offer, ambiguousOffer, snapshotOffer, singleOffer, pairOffer], users: ["QA", "OTHER"].map(id => ({
     id, agencyId: id, role: "admin", name: id, email: `${id}@example.test`
   })), activities: [] };
   fs.writeFileSync(dbFile, JSON.stringify(db));
@@ -111,21 +113,62 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
   }, offer.id);
   const controls = "[data-saved-hotel-pdfs] a";
   await page.waitForFunction(selector => document.querySelectorAll(selector).length === 3, { timeout: 10000 }, controls);
-  assert.equal(await page.$eval('.workspace-asset-card[href*="/pdf"]', link => link.textContent.trim()), "DocumentCurrent PDF");
+  assert.equal(await page.$('.workspace-asset-card[href*="/pdf"]'), null);
+
+  // Capture the real link click and obtain the bytes without opening a PDF viewer.
+  const clickedHref = (selector, index) => page.$$eval(selector, (links, i) => {
+    const link = links[i];
+    let href;
+    link.addEventListener("click", event => {
+      event.preventDefault();
+      href = event.currentTarget.href;
+    }, { once: true });
+    link.click();
+    return href;
+  }, index);
+
+  await t.test("workspace exposes versioned Selected and Comparison documents by saved hotel count", async () => {
+    const commands = '.workspace-command-group.primary a[href*="/pdf?"]';
+    for (const [fixture, expected] of [
+      [singleOffer, ["Selected PDF"]], [pairOffer, ["Selected PDF", "Comparison PDF"]],
+      [offer, ["Selected PDF", "Comparison PDF"]]
+    ]) {
+      await page.evaluate(id => {
+        openOfferWorkspace(id);
+        setWorkspaceTab("overview");
+      }, fixture.id);
+      await page.waitForFunction(selector => Boolean(document.querySelector(selector)), { timeout: 10000 }, commands);
+      const links = await page.$$eval(commands, items => items.map(link => [link.textContent, link.href]));
+      assert.deepEqual(links.map(([label]) => label), expected);
+      for (const [index, [, href]] of links.entries()) {
+        const url = new URL(href);
+        assert.equal(url.pathname, `/api/offers/${fixture.id}/pdf`);
+        assert.equal(url.searchParams.get("mode"), index === 0 ? "selected" : "comparison");
+        assert.equal(url.searchParams.get("version"), offerRecordVersion(fixture));
+        assert.equal(url.searchParams.get("selectedHotelId"), null);
+      }
+    }
+
+    for (const mode of ["selected", "comparison"]) {
+      const url = await clickedHref(commands, mode === "selected" ? 0 : 1);
+      const response = await fetch(url);
+      assert.equal(response.status, 200);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      assert.equal(bytes.subarray(0, 4).toString(), "%PDF");
+      const content = execFileSync("pdftotext", ["-", "-"], { input: bytes, encoding: "utf8" }).replace(/\s/gu, "");
+      for (const [index, hotel] of hotels.entries()) {
+        const expected = mode === "comparison" || hotel.selected;
+        assert.equal(content.includes(hotel.name.replace(/\s/gu, "")), expected);
+        assert.equal(content.includes(`${[110, 220, 330][index]},00EUR`), expected);
+      }
+    }
+    await page.evaluate(() => setWorkspaceTab("assets"));
+    await page.waitForFunction(selector => document.querySelectorAll(selector).length === 3, { timeout: 10000 }, controls);
+  });
 
   const filenames = new Set();
   for (const [index, hotel] of hotels.entries()) {
-    // Capture the actual click, then download the linked bytes without opening the browser PDF viewer.
-    const url = await page.$$eval(controls, (links, index) => {
-      const link = links[index];
-      let clickedUrl;
-      link.addEventListener("click", event => {
-        event.preventDefault();
-        clickedUrl = event.currentTarget.href;
-      }, { once: true });
-      link.click();
-      return clickedUrl;
-    }, index);
+    const url = await clickedHref(controls, index);
     const selection = new URL(url);
     assert.equal(selection.origin, origin);
     assert.equal(selection.searchParams.get("mode"), "selected");
@@ -175,7 +218,7 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
   assert.deepEqual(available.map(row => row.id), [null, null, null, "unique-hotel"]);
   for (const row of available.slice(0, 3)) assert.match(row.text, /липсва уникален записан ID/);
   assert.match(available[3].text, /Juniper House.*PDF за този хотел/);
-  assert.equal(await page.$eval('.workspace-asset-card[href*="/pdf"]', link => link.textContent.trim()), "DocumentCurrent PDF");
+  assert.equal(await page.$('.workspace-asset-card[href*="/pdf"]'), null);
 
   await t.test("a stale presentation name disables the link even when its saved ID is unique", async () => {
     const stored = before.offers.find(item => item.id === snapshotOffer.id);
@@ -206,7 +249,7 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
   assert.deepEqual(requests.filter(([method]) => ["POST", "PUT", "PATCH", "DELETE"].includes(method)), []);
   const after = JSON.parse(fs.readFileSync(dbFile, "utf8"));
   const { pdfDownloads, updatedAt, ...saved } = after.offers[0];
-  assert.equal(pdfDownloads, 3);
+  assert.equal(pdfDownloads, 5);
   assert.ok(updatedAt);
   assert.deepEqual({ ...after, offers: [saved, ...after.offers.slice(1)] }, before);
   assert.equal(offerRecordVersion(after.offers[0]), offerRecordVersion(offer));
