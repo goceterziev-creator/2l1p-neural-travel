@@ -1,5 +1,7 @@
 "use strict";
 
+const { commercialPrice, sumCommercialAmounts } = require("./presentation-view-model");
+
 // Read-only compatibility for offers saved by the original operator form.
 // Keep the separate print renderer and the stored client price authoritative.
 function buildLegacyOfferPrintInput(offer = {}) {
@@ -13,13 +15,17 @@ function buildLegacyOfferPrintInput(offer = {}) {
   }));
   const selected = options.find(hotel => hotel.selected) || options[0] || null;
   const join = key => [...new Set(flights.map(flight => key === "baggage" ? require("./presentation-view-model").baggageLabel(flight[key]) : flight[key]).filter(Boolean))].join(" / ");
-  const flightAmount = amount(offer.flightPrice ?? flights.reduce((sum, flight) => sum + amount(flight.price), 0));
+  const knownOverride = typeof offer.finalOverride === "boolean";
+  const flightAmount = amount(offer.flightPrice ?? (knownOverride
+    ? sumCommercialAmounts(flights.map(flight => flight.price))
+    : flights.reduce((sum, flight) => sum + amount(flight.price), 0)));
   const hotelAmount = selected ? amount(selected.price) : amount(offer.hotelPrice);
   const transferSource = offer.proposalInput?.transfer || offer.transfer || {};
   const transferAmount = amount(offer.transferPrice ?? transferSource.price);
   const marginPercent = amount(offer.markupPercent);
-  const baseAmount = flightAmount + hotelAmount + transferAmount;
-  const calculated = baseAmount * (1 + marginPercent / 100);
+  const components = [flightAmount, hotelAmount, transferAmount];
+  const baseAmount = knownOverride ? sumCommercialAmounts(components) : flightAmount + hotelAmount + transferAmount;
+  const calculated = knownOverride ? commercialPrice(components, marginPercent) : baseAmount * (1 + marginPercent / 100);
   const finalAmount = amount(offer.finalPrice) > 0 ? amount(offer.finalPrice) : calculated;
 
   const transfer = transferAmount > 0 || Object.keys(transferSource).length
@@ -42,8 +48,10 @@ function buildLegacyOfferPrintInput(offer = {}) {
     pricing: {
       currency: offer.currency || "EUR", flightAmount, hotelAmount, transferAmount, marginPercent,
       baseAmount, totalAmount: finalAmount,
-      // A saved final override also applies consistently to comparison options.
-      packageAdjustmentAmount: Number((finalAmount - calculated).toFixed(8))
+      ...(knownOverride ? { savedHotelId: selected?.id } : { legacyUnclassifiedAdjustment: true }),
+      packageAdjustmentAmount: offer.finalOverride === false ? 0
+        : knownOverride ? sumCommercialAmounts([finalAmount, -calculated])
+          : Number((finalAmount - calculated).toFixed(8))
     },
     proposalTemplate: { selected: "multi-hotel", recommended: "multi-hotel", source: "legacy_offer_print_adapter" },
     content: { heroTitle: offer.destination || "", heroSubtitle: offer.destinationDescription || "" },

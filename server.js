@@ -1321,6 +1321,20 @@ function clientProposalProjection(offer, options = {}, forPrint = false) {
     delete raw.selection;
   }
   if (!raw || (!forPrint && !offer.proposalTemplate?.selected)) return null;
+  if (!options.imagesPrepared && snapshot && typeof offer.finalOverride !== "boolean") {
+    raw = { ...raw, pricing: { ...raw.pricing, legacyUnclassifiedAdjustment: true } };
+  }
+  if (!options.imagesPrepared && snapshot && !offer.smartImportIntakeId
+    && typeof offer.finalOverride === "boolean" && getHotels(offer).length) {
+    // Update the client projection from saved prices without rewriting presentation evidence.
+    const { pricing } = buildLegacyOfferPrintInput(offer);
+    const savedPrice = hotel => {
+      if (!hotel) return hotel;
+      const saved = hotelOccupancyQa.matchingSavedHotel(hotel, offer);
+      return saved ? { ...hotel, price: saved.price } : hotel;
+    };
+    raw = { ...raw, pricing, hotel: savedPrice(raw.hotel), hotelOptions: safeArray(raw.hotelOptions).map(savedPrice) };
+  }
   const input = hotelOccupancyQa.applyToInput(options.imagesPrepared ? raw :
     hotelPersistence.projectPersistedHotelImages(raw, offer, { canonicalOnly: !!offer.proposalInput }), offer);
   if (!forPrint && options.selectedHotelId) {
@@ -2145,13 +2159,22 @@ function normalizeProposalInputForOffer(value = {}) {
   return withNormalizedHotelAvailability(input);
 }
 
-function normalizeOffer(body = {}) {
+function normalizeOffer(body = {}, previous) {
 const inputFlights = uniqueOfferFlights(Array.isArray(body.flights) ? body.flights : []);
 const inputHotels = Array.isArray(body.hotels) ? body.hotels : [];
 
-const calculatedFlightPrice = inputFlights.length
-  ? inputFlights.reduce((sum, f) => sum + toNumber(f.price, 0), 0)
-  : toNumber(body.flightPrice, 0);
+const componentFlightPrice = presentationViewModel.sumCommercialAmounts(inputFlights.map(f => f.price));
+const hasFlightAmount = body.flightPrice != null && body.flightPrice !== "";
+const calculatedFlightPrice = previous && hasFlightAmount
+  ? toNumber(body.flightPrice, 0)
+  : inputFlights.length ? componentFlightPrice : toNumber(body.flightPrice, 0);
+// A manually changed aggregate must not replace newly bound supplier evidence.
+if (previous && hasFlightAmount && calculatedFlightPrice !== componentFlightPrice
+    && inputFlights.some(f => f.importedFlightPrice?.kind === "source-total")
+    && !(previous.flightPrice != null && toNumber(previous.flightPrice, NaN) === calculatedFlightPrice
+      && componentFlightPrice === presentationViewModel.sumCommercialAmounts(uniqueOfferFlights(safeArray(previous.flights)).map(f => f.price)))) {
+  throw routeError("Flight total differs from its verified components.", 422, { code: "FLIGHT_PRICE_TOTAL_MISMATCH", flightIndex: 0 });
+}
 
 const selectedHotelInput =
   inputHotels.find(h => h.selected) ||
@@ -2171,17 +2194,19 @@ const flightPrice = calculatedFlightPrice;
   const hotelPrice = calculatedHotelPrice;
   const transferPrice = toNumber(body.transferPrice, 0);
 
-  const basePrice = flightPrice + hotelPrice + transferPrice;
+  const components = [flightPrice, hotelPrice, transferPrice];
+  const basePrice = presentationViewModel.sumCommercialAmounts(components);
   const markupPercent = toNumber(body.markupPercent, 0);
 
-  const finalOverride = body.finalPrice === "" || body.finalPrice == null
-    ? 0
-    : toNumber(body.finalPrice, 0);
-
-  const finalPrice = finalOverride > 0
-    ? finalOverride
-    : basePrice + basePrice * (markupPercent / 100);
-
+  const finalOverride = toNumber(body.finalPrice, 0) > 0;
+  const historicalPricing = !finalOverride && previous && typeof previous.finalOverride !== "boolean"
+    && toNumber(previous.finalPrice, 0) > 0 ? buildLegacyOfferPrintInput(previous).pricing : null;
+  const preserveHistoricalFinal = historicalPricing
+    && flightPrice === historicalPricing.flightAmount && hotelPrice === historicalPricing.hotelAmount
+    && transferPrice === historicalPricing.transferAmount && markupPercent === historicalPricing.marginPercent
+    && (body.currency || "EUR") === historicalPricing.currency;
+  const finalPrice = preserveHistoricalFinal ? Number(previous.finalPrice)
+    : presentationViewModel.commercialPrice(components, markupPercent, body.finalPrice);
   const margin = finalPrice - basePrice;
 
   const { valid: hotelImages, invalid: invalidHotelImages } = sanitizeHotelImages(body.hotelImages);
@@ -2305,7 +2330,8 @@ const hotels = inputHotels.length
     transferPrice: Number(transferPrice.toFixed(2)),
     basePrice: Number(basePrice.toFixed(2)),
     markupPercent: Number(markupPercent.toFixed(2)),
-    finalPrice: Number(finalPrice.toFixed(2)),
+    finalPrice,
+    ...(!preserveHistoricalFinal ? { finalOverride } : {}),
     margin: Number(margin.toFixed(2)),
     validUntil: createValidity(body.validForDays, body.customValidUntil),
     createdAt: body.createdAt || new Date().toISOString(),
@@ -8059,17 +8085,9 @@ async function renderOfferHtml(offer, options = {}) {
   }));
   const hasSelectedHotel = normalizedHotels.some((hotel) => Boolean(hotel.selected));
   const orderedHotels = normalizedHotels.slice().sort((a, b) => Number(Boolean(b.selected)) - Number(Boolean(a.selected)));
-  const flightOptionBase = legacyDocumentInput.pricing.flightAmount;
-  const transferOptionBase = legacyDocumentInput.pricing.transferAmount;
-  const markupMultiplier = 1 + toNumber(offer.markupPercent, 0) / 100;
-  const optionPriceAdjustment = Number(legacyDocumentInput.pricing.packageAdjustmentAmount || 0);
-  const hotelOptionPrices = orderedHotels.map((hotel) => {
-    const hotelPrice = toNumber(hotel.price, 0);
-    const calculatedOptionPrice = (flightOptionBase + hotelPrice + transferOptionBase) * markupMultiplier + optionPriceAdjustment;
-    return hotel.selected && toNumber(offer.finalPrice, 0) > 0
-      ? toNumber(offer.finalPrice, 0)
-      : calculatedOptionPrice;
-  });
+  const hotelOptionPrices = orderedHotels.map(hotel => hotel.selected && toNumber(offer.finalPrice, 0) > 0
+    ? toNumber(offer.finalPrice, 0)
+    : presentationViewModel.optionPackageTotal(hotel, legacyDocumentInput));
 
   const whatsappOptions = forPdf ? [] : await Promise.all((orderedHotels.length ? orderedHotels : [{}]).map(async (hotel, index) => {
     const url = new URL(clientLink);
@@ -8110,11 +8128,7 @@ async function renderOfferHtml(offer, options = {}) {
     const optionLabel = clientSelected
       ? "\u0412\u0430\u0448\u0438\u044F\u0442 \u0445\u043E\u0442\u0435\u043B"
       : `\u0425\u043e\u0442\u0435\u043b \u043e\u043f\u0446\u0438\u044f ${index + 1}`;
-    const hotelPrice = toNumber(hotel.price, 0);
-    const calculatedOptionPrice = (flightOptionBase + hotelPrice + transferOptionBase) * markupMultiplier + optionPriceAdjustment;
-    const clientOptionPrice = isSelected && toNumber(offer.finalPrice, 0) > 0
-      ? toNumber(offer.finalPrice, 0)
-      : calculatedOptionPrice;
+    const clientOptionPrice = hotelOptionPrices[index];
     const optionTone = resolveHotelOptionTone(clientOptionPrice, hotelOptionPrices);
     const detailValue = (value) => {
       const text = cleanText(value);
@@ -9509,38 +9523,48 @@ app.put("/api/offers/:id", requireCapability("offers.update"), async (req, res) 
       if (typeof expectedVersion !== "string" || expectedVersion !== offerRecordVersion(previous)) {
         throw routeError("Offer changed or version missing. Reopen the offer before saving; your edits have not been saved.", 409, { code: "OFFER_VERSION_CONFLICT" });
       }
-      assertFlightDataConsistency(req.body);
-      const offerBody = bindAppliedSmartImportIntake(req.body, db, req, previous);
-      const normalized = bindHotelClassificationCorrections(
-        preserveReviewedHotelImages(normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req, previous)), previous, db, req), previous, req
-      );
-      const previousWarnings = uniqueWarnings(previous.validationWarnings).join("\n");
-      const nextWarnings = uniqueWarnings(normalized.validationWarnings).join("\n");
-      const updated = {
-        ...normalized,
-        editorialRevision: Number(previous.editorialRevision || 0) + 1,
-        id: previous.id,
-        agencyId: entityAgencyId(previous),
-        createdAt: previous.createdAt,
-        createdBy: previous.createdBy || req.user.id,
-        ownerName: previous.ownerName || req.user.name,
-        clientViewed: previous.clientViewed ?? false,
-        clientViews: previous.clientViews || 0,
-        clicks: previous.clicks || 0,
-        pdfDownloads: previous.pdfDownloads || 0,
-        bookedAt: previous.bookedAt,
-        warningsDismissed: previousWarnings && previousWarnings === nextWarnings ? previous.warningsDismissed || false : false,
-        updatedAt: new Date().toISOString()
-      };
+      const notesOnly = typeof req.body.notes === "string"
+        && Object.keys(req.body).every(key => key === "notes" || key === "expectedVersion");
+      let updated;
+      let warningsChanged = false;
+      if (notesOnly) {
+        updated = { ...previous, notes: req.body.notes, updatedAt: new Date().toISOString(),
+          editorialRevision: Number(previous.editorialRevision || 0) + 1 };
+      } else {
+        assertFlightDataConsistency(req.body);
+        const offerBody = bindAppliedSmartImportIntake(req.body, db, req, previous);
+        const normalized = bindHotelClassificationCorrections(
+          preserveReviewedHotelImages(normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req, previous), previous), previous, db, req), previous, req
+        );
+        const previousWarnings = uniqueWarnings(previous.validationWarnings).join("\n");
+        const nextWarnings = uniqueWarnings(normalized.validationWarnings).join("\n");
+        updated = {
+          ...normalized,
+          editorialRevision: Number(previous.editorialRevision || 0) + 1,
+          id: previous.id,
+          agencyId: entityAgencyId(previous),
+          createdAt: previous.createdAt,
+          createdBy: previous.createdBy || req.user.id,
+          ownerName: previous.ownerName || req.user.name,
+          clientViewed: previous.clientViewed ?? false,
+          clientViews: previous.clientViews || 0,
+          clicks: previous.clicks || 0,
+          pdfDownloads: previous.pdfDownloads || 0,
+          bookedAt: previous.bookedAt,
+          warningsDismissed: previousWarnings && previousWarnings === nextWarnings ? previous.warningsDismissed || false : false,
+          updatedAt: new Date().toISOString()
+        };
 
-      if (!Object.hasOwn(req.body, "proposalInput")) {
-        updated.proposalInput = previous.proposalInput && withNormalizedHotelAvailability(previous.proposalInput);
-        updated.proposalTemplate = previous.proposalTemplate;
+        if (!Object.hasOwn(req.body, "proposalInput")) {
+          updated.proposalInput = previous.proposalInput && withNormalizedHotelAvailability(previous.proposalInput);
+          updated.proposalTemplate = previous.proposalTemplate;
+        }
+        if (!Object.hasOwn(req.body, "validationWarnings")) {
+          updated.legacyNoticeWarnings = previous.legacyNoticeWarnings ?? previous.validationWarnings ?? [];
+        }
+        updated.noticeDecisions = offerNotices.retainedDecisions(previous, updated);
+        warningsChanged = previousWarnings !== nextWarnings;
       }
-      if (!Object.hasOwn(req.body, "validationWarnings")) {
-        updated.legacyNoticeWarnings = previous.legacyNoticeWarnings ?? previous.validationWarnings ?? [];
-      }
-      updated.noticeDecisions = offerNotices.retainedDecisions(previous, updated);
       assertClientStatusSafety(updated);
       db.offers[index] = updated;
       appendAuditEvent(db, req, {
@@ -9553,7 +9577,7 @@ app.put("/api/offers/:id", requireCapability("offers.update"), async (req, res) 
         metadata: {
           destination: updated.destination || "",
           status: updated.status || "draft",
-          warningsChanged: previousWarnings !== nextWarnings
+          warningsChanged
         }
       });
       response = {
