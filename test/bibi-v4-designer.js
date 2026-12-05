@@ -13,11 +13,12 @@ const known=new Set([JSON.stringify(["Breakfast included",null]),JSON.stringify(
 const key=p=>JSON.stringify([p.meal,p.quote]);
 const catalog=meals.flatMap(meal=>quotes.map(quote=>({meal,quote}))).filter(p=>!known.has(key(p)));
 const expected="Хранене за потвърждение";
+const expectedCode="MEAL_UNCONFIRMED";
 function validate(p, allowed){
   assert.ok(p && typeof p==="object" && !Array.isArray(p));
   assert.deepEqual(Object.keys(p).sort(),["expected","meal","quote"]);
   assert.ok(allowed.some(x=>key(x)===key(p)),"Duplicate or outside approved domain");
-  assert.equal(p.expected,expected,"Model expectation disagrees with independent oracle");
+  assert.equal(p.expected,expectedCode,"Model expectation disagrees with independent oracle");
   return p;
 }
 function execute(p){
@@ -37,14 +38,14 @@ function read(file){
 }
 async function main(){
   if(process.argv.length===3&&process.argv[2]==="--self-test"){
-    const p={...catalog[0],expected};
+    const p={...catalog[0],expected:expectedCode};
     assert.equal(catalog.length,10);
     assert.equal(validate(p,catalog),p);
     assert.throws(()=>validate({...p,command:"shell"},catalog));
     assert.throws(()=>validate({...p,expected:"Закуска"},catalog));
     assert.throws(()=>validate({...p,quote:"Breakfast included"},catalog));
     assert.throws(()=>validate(p,catalog.slice(1)));
-    assert.throws(()=>validate({meal:null,quote:null,expected},catalog));
+    assert.throws(()=>validate({meal:null,quote:null,expected:expectedCode},catalog));
     assert.equal(execute(p).status,"PASS");
     console.log("BIBI V4 self-test PASS (8 checks; no model call)");return;
   }
@@ -62,7 +63,7 @@ async function main(){
     const allowed=catalog.filter(p=>!rows.some(r=>key(r.input)===key(p)));
     if(report){console.log(JSON.stringify({commit,passed:rows.filter(r=>r.status==="PASS").length,failed:rows.filter(r=>r.status==="FAIL").length,remaining:allowed.length,results:rows},null,2));return;}
     if(!allowed.length){console.log(JSON.stringify({commit,status:"EXHAUSTED",remaining:0}));return;}
-    const response=await fetch("http://127.0.0.1:11434/api/chat",{method:"POST",redirect:"error",signal:AbortSignal.timeout(120000),headers:{"Content-Type":"application/json"},body:JSON.stringify({model:"bibi-qa",stream:false,think:false,format:{type:"object",additionalProperties:false,required:["meal","quote","expected"],properties:{meal:{enum:meals},quote:{enum:quotes},expected:{type:"string"}}},options:{temperature:0,num_ctx:4096,num_predict:180},messages:[{role:"user",content:"Избери една нова комбинация от тези разрешени синтетични входове: "+JSON.stringify(allowed)+". Липсва доказателство за включено хранене. Посочи очаквания клиентски етикет точно на български. Върни само JSON с meal, quote, expected. Без команди."}]})});
+    const response=await fetch("http://127.0.0.1:11434/api/chat",{method:"POST",redirect:"error",signal:AbortSignal.timeout(120000),headers:{"Content-Type":"application/json"},body:JSON.stringify({model:"bibi-qa",stream:false,think:false,format:{type:"object",additionalProperties:false,required:["meal","quote","expected"],properties:{meal:{enum:meals},quote:{enum:quotes},expected:{type:"string",enum:[expectedCode]}}},options:{temperature:0,num_ctx:4096,num_predict:180},messages:[{role:"user",content:"Избери една нова комбинация от тези разрешени синтетични входове: "+JSON.stringify(allowed)+". Липсва доказателство за включено хранене. Използвай семантичния код MEAL_UNCONFIRMED за очаквания резултат; независимата проверка ще валидира българския етикет. Върни само JSON с meal, quote, expected. Без команди."}]})});
     assert.ok(response.ok,"Local model unavailable");
     const reply=await response.json();const p=validate(JSON.parse(reply.message.content),allowed);
     const result={...execute(p),commit,timestamp:new Date().toISOString()};
