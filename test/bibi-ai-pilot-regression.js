@@ -66,7 +66,7 @@ test("Bibi pilot: Admin Save zero transfer, reopen, choose hotels and verify pri
     }],
     hotels: [300, 420].map((price, i) => ({
       id: `bibi-${i}`, name: `Synthetic Hotel ${i + 1}`, price, selected: i === 0,
-      meal: i === 0 ? "Half Board" : "Breakfast and dinner",
+      meal: i === 0 ? (process.env.BIBI_UNKNOWN_MEAL === "1" ? "" : "Half Board") : "Breakfast and dinner",
       smartImportIntakeId: intakeId, occupancy: { adults: 2, children: 0, childAges: [], rooms: 1, confirmed: true }
     }))
   };
@@ -126,7 +126,18 @@ test("Bibi pilot: Admin Save zero transfer, reopen, choose hotels and verify pri
   await page.goto(origin + "/api/offers/view/" + offer.id);
   const displayed = await page.$$eval(".v11-option-price strong", items => items.map(item => item.textContent.trim()));
   assert.deepEqual(displayed, ["567,00 EUR", "693,00 EUR"]);
-  assert.match(await page.$eval(".js-selected-option-meal", el => el.textContent), /Полупансион/u);
+  const unknown = process.env.BIBI_UNKNOWN_MEAL === "1";
+  assert.match(await page.$eval(".js-selected-option-meal", el => el.textContent), unknown ? /Хранене за потвърждение/u : /Полупансион/u);
+  if (unknown) {
+    const query = new URLSearchParams({mode:"selected",selectedHotelId:"bibi-0",version:offerVersion});
+    const result = await fetch(`${origin}${route}/pdf?${query}`);
+    assert.equal(result.status,200);
+    const bytes=Buffer.from(await result.arrayBuffer());
+    assert.equal(bytes.subarray(0,4).toString(),"%PDF");
+    const content=execFileSync("pdftotext",["-","-"],{input:bytes,encoding:"utf8"}).replace(/\s/gu,"");
+    assert.match(content,/Храненезапотвърждение/u);
+    console.log("Bibi unknown meal selected PDF verified");
+  }
   await page.click('.v11-prefer-option[data-option-id="bibi-1"]');
   assert.match(await page.$eval(".js-selected-option-price", item => item.textContent), /693,00 EUR/u);
   assert.match(await page.$eval(".js-selected-option-meal", el => el.textContent), /Закуска и вечеря/u);
@@ -140,7 +151,7 @@ test("Bibi pilot: Admin Save zero transfer, reopen, choose hotels and verify pri
     for (const [i, price] of ["567", "693"].entries()) assert.equal(content.includes(`${price},00EUR`), expected[i]);
     assert.doesNotMatch(content, /(?:609|735),00EUR/u);
     assert.match(content, /Закускаивечеря/u, `${mode}: selected hotel meal missing`);
-    if (mode === "comparison") assert.match(content, /Полупансион/u, "comparison: first hotel meal missing");
+    if (mode === "comparison") assert.match(content, unknown ? /Храненезапотвърждение/u : /Полупансион/u, "comparison: first hotel meal missing");
     console.log(`Bibi pilot ${mode} PDF verified (${bytes.length} bytes)`);
   }
   assert.deepEqual(JSON.parse(fs.readFileSync(dbFile)).smartImportPriceEvidenceV1, evidence);
