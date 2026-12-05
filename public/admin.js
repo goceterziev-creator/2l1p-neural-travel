@@ -1,5 +1,7 @@
 ﻿let editingOfferId = null;
 let editingOfferVersion = null;
+let offerEditPricing = null;
+let offerEditSnapshot = null;
 const hotelPersistenceUI = { busy: false, pending: null, reloadRequired: false, snapshot: null };
 let allOffers = [];
 let currentUser = null;
@@ -1132,7 +1134,10 @@ function calculatePricing() {
   const { commercialPrice, sumCommercialAmounts } = globalThis.GT63PresentationViewModel;
   const components = [flight, hotel, transfer];
   const base = sumCommercialAmounts(components);
-  const final = commercialPrice(components, markup, $("finalPrice")?.value);
+  const finalInput = $("finalPrice")?.value;
+  const inputs = JSON.stringify([flight, hotel, transfer, markup, currency, finalInput]);
+  const final = offerEditPricing?.inputs === inputs && offerEditPricing.historicalFinal !== null
+    ? offerEditPricing.historicalFinal : commercialPrice(components, markup, finalInput);
   const profit = final - base;
 
   if ($("basePrice")) {
@@ -1166,7 +1171,10 @@ function syncLegacyFieldsFromBuilder() {
   setValue("flightArrival", firstFlight.arrival || "");
   setValue("flightBaggage", firstFlight.baggage || "");
   setValue("flightNotes", firstFlight.notes || "");
-  setValue("flightPrice", flightTotal.toFixed(2));
+  if (!offerEditPricing || offerEditPricing.componentPrices !== JSON.stringify(flights.map(item => item.price))) {
+    setValue("flightPrice", flightTotal.toFixed(2));
+    if (offerEditPricing) offerEditPricing.componentPrices = JSON.stringify(flights.map(item => item.price));
+  }
 
   setValue("hotelName", hotel.name || "");
   setValue("hotelStars", hotel.stars || "");
@@ -2793,7 +2801,11 @@ function setEditMode(offerId = null, offerVersion = null, completedDiagnostic = 
   try { renderOfferUpdateDiagnostic(); } catch { /* Saving and editing remain available. */ }
   editingOfferVersion = offerId ? offerVersion : null;
   const isEditing = Boolean(offerId);
-  if (!isEditing) window.currentValidationWarnings = [];
+  if (!isEditing) {
+    window.currentValidationWarnings = [];
+    offerEditPricing = null;
+  }
+  offerEditSnapshot = isEditing ? editorialSnapshot(collectForm()) : null;
   if (isEditing) setCreateSurfaceOpen(true);
 
   if ($("formTitle")) $("formTitle").textContent = isEditing ? "Edit Offer" : "Create Offer";
@@ -2840,7 +2852,7 @@ function populateForm(offer = {}) {
   appliedSmartImportIntakeId = offer.smartImportIntakeId || "";
   const flight = firstItem(offer.flights || offer.flightOptions);
   const hotel = firstItem(offer.hotels || offer.hotelOptions);
-  flights = Array.isArray(offer.flights) && offer.flights.length ? offer.flights.map((item) => ({ ...item })) : (flight.airline || flight.route || flight.price ? [{ ...flight, price: Number(offer.flightPrice || flight.price || 0) }] : []);
+  flights = Array.isArray(offer.flights) && offer.flights.length ? offer.flights.map((item) => ({ ...item })) : (flight.airline || flight.route || flight.price ? [{ ...flight, price: Number(flight.price ?? offer.flightPrice ?? 0) }] : []);
   flights = flights.map(normalizeFlightFields);
   hotels = Array.isArray(offer.hotels) && offer.hotels.length
     ? offer.hotels.map((item) => ({ ...item }))
@@ -2882,7 +2894,10 @@ function populateForm(offer = {}) {
 
   setValue("destinationDescription", offer.destinationDescription);
   setValue("notes", offer.notes);
-  setValue("flightPrice", Number(offer.flightPrice || flight.price || 0).toFixed(2));
+  const { sumCommercialAmounts } = globalThis.GT63PresentationViewModel;
+  const savedFlightPrice = offer.flightPrice == null || offer.flightPrice === ""
+    ? sumCommercialAmounts(flights.map(item => item.price)) : Number(offer.flightPrice);
+  setValue("flightPrice", savedFlightPrice.toFixed(2));
   setValue("hotelPrice", Number(offer.hotelPrice || hotel.price || 0).toFixed(2));
   setValue("transferPrice", Number(offer.transferPrice || 0).toFixed(2));
   setValue("markupPercent", Number(offer.markupPercent || 0).toFixed(2));
@@ -2890,7 +2905,16 @@ function populateForm(offer = {}) {
   setValue("validForDays", offer.validForDays || 1);
   setValue("customValidUntil", "");
 
-  updateAutoPrice();
+  offerEditPricing = {
+    componentPrices: JSON.stringify(flights.map(item => item.price)),
+    historicalFinal: typeof offer.finalOverride !== "boolean" && Number(offer.finalPrice) > 0
+      ? Number(offer.finalPrice) : null,
+    inputs: null
+  };
+  syncLegacyFieldsFromBuilder();
+  offerEditPricing.inputs = JSON.stringify([num("flightPrice"), num("hotelPrice"), num("transferPrice"),
+    num("markupPercent"), $("currency")?.value || "EUR", $("finalPrice")?.value]);
+  calculatePricing();
 }
 
 function renderNoticeReview(id, review) {
@@ -3973,6 +3997,11 @@ formValidationWarnings.push(
   };
 }
 
+function editorialSnapshot(payload) {
+  const { notes, ...fields } = payload;
+  return JSON.stringify([fields, flights.map(normalizeFlightFields), dedupeHotelOptionImages(hotels)]);
+}
+
 async function saveOffer() {
   if (hotelPersistenceUI.busy || hotelPersistenceUI.pending || hotelPersistenceUI.reloadRequired) {
     alert("Finish the pending hotel operation or reopen the current offer before saving.");
@@ -3984,18 +4013,22 @@ async function saveOffer() {
     return;
   }
 
-  const reviewedFlights = [];
-  for (const [index, flight] of flights.entries()) {
-    const candidate = index === 0 ? {...flight,
-      departure: $("flightDeparture")?.value.trim() || flight.departure,
-      arrival: $("flightArrival")?.value.trim() || flight.arrival,
-      baggage: readAdminBaggageInput("flightBaggage", flight.baggage)} : flight;
-    const next = await reviewFlightDateConsistencyUI(candidate);
-    if (!next) return;
-    reviewedFlights.push(next);
+  const notesOnly = editingOfferId && offerEditSnapshot !== null
+    && editorialSnapshot(collectForm()) === offerEditSnapshot;
+  if (!notesOnly) {
+    const reviewedFlights = [];
+    for (const [index, flight] of flights.entries()) {
+      const candidate = index === 0 ? {...flight,
+        departure: $("flightDeparture")?.value.trim() || flight.departure,
+        arrival: $("flightArrival")?.value.trim() || flight.arrival,
+        baggage: readAdminBaggageInput("flightBaggage", flight.baggage)} : flight;
+      const next = await reviewFlightDateConsistencyUI(candidate);
+      if (!next) return;
+      reviewedFlights.push(next);
+    }
+    flights = reviewedFlights;
+    syncPrimaryFlightDateFields();
   }
-  flights = reviewedFlights;
-  syncPrimaryFlightDateFields();
   let diagnostic = null;
   try {
     if (offerUpdateDiagnostic?.state === "ARMED" && offerUpdateDiagnostic.offerId === editingOfferId &&
@@ -4101,7 +4134,9 @@ console.log("SAVE PAYLOAD WARNINGS:", payload.validationWarnings);
         diagnostic.report.beforeSerialization = diagnosticClassification({ hotels, ...(mirror && { hotelStars: mirror.value }) });
       } catch { diagnostic.report.beforeSerialization = { state: "UNKNOWN" }; }
     }
-    const body = JSON.stringify(wasEditing ? { ...payload, expectedVersion: editingOfferVersion } : payload);
+    // Never round-trip normalized commercial data on an editorial-only Save.
+    const body = JSON.stringify(wasEditing
+      ? { ...(notesOnly ? { notes: payload.notes } : payload), expectedVersion: editingOfferVersion } : payload);
     if (diagnostic) {
       diagnostic.state = "CAPTURING";
       try {

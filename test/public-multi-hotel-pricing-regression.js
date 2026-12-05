@@ -68,7 +68,7 @@ test("public hotel selection exposes only final prices and retains WhatsApp and 
     flightPrice: "500", transferPrice: "100", markupPercent: "10", currency: "EUR", hotelPrice: "", basePrice: ""
   }).map(([id, value]) => [id, { value }]));
   const adminContext = vm.createContext({ GT63PresentationViewModel: require("../gt63-core/presentation-view-model"), document: { getElementById: id => fields[id] } });
-  vm.runInContext(admin.slice(admin.indexOf("function $(id)"), admin.indexOf("function escapeHtml(")) +
+  vm.runInContext("let offerEditPricing = null;\n" + admin.slice(admin.indexOf("function $(id)"), admin.indexOf("function escapeHtml(")) +
     admin.slice(admin.indexOf("function calculatePricing()"), admin.indexOf("function selectedHotel()")), adminContext);
 
   for (const index of [1, 2, 0]) {
