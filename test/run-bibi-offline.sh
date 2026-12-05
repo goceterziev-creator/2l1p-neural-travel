@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 mode=0
-if [[ $# -eq 1 && "$1" == "--unknown-meal" ]]; then mode=1; elif [[ $# -ne 0 ]]; then exit 2; fi
+if [[ $# -eq 1 && "$1" == "--unknown-meal" ]]; then mode=1; elif [[ $# -eq 1 && "$1" == "--v7-price-delta" ]]; then mode=2; elif [[ $# -ne 0 ]]; then exit 2; fi
 fail() { printf 'BIBI BLOCKED: %s\n' "$*" >&2; exit 1; }
 command -v bwrap >/dev/null || fail "bubblewrap is required"
 command -v git >/dev/null || fail "git is required"
@@ -47,6 +47,6 @@ timeout 180s bwrap --unshare-all --die-with-parent --new-session \
   /bin/bash -euc '
     # Require operational IPv4 loopback and no non-loopback interfaces.
     node -e "const n=require(\"node:os\").networkInterfaces(); if(Object.keys(n).some(k=>k!==\"lo\") || !n.lo?.some(a=>a.address===\"127.0.0.1\" && a.internal)) process.exit(1)"
-    node --test test/bibi-ai-pilot-regression.js
+    if [[ "$BIBI_UNKNOWN_MEAL" == "2" ]]; then node test/bibi-v7-worker.js --fixture; else node --test test/bibi-ai-pilot-regression.js; fi
   ' || fail "isolated pilot unavailable or failed; no outside-sandbox retry"
 
