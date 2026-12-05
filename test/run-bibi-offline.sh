@@ -59,13 +59,7 @@ timeout 180s bwrap --unshare-all --die-with-parent --new-session \
     # Require operational IPv4 loopback and no non-loopback interfaces.
     node -e "const n=require(\"node:os\").networkInterfaces(); if(Object.keys(n).some(k=>k!==\"lo\") || !n.lo?.some(a=>a.address===\"127.0.0.1\" && a.internal)) process.exit(1)"
     if [[ -n "$BIBI_OPERATIONAL_WORK" ]]; then
-      if node --test test/admin-selected-pdf-regression.js; then
-        printf "BIBI WORK RESULT: PASS\n"
-      else
-        printf "BIBI WORK RESULT: FAIL\n"
-        exit 10
-      fi
-      exit 0
+      exec node test/bibi-work-result.js
     fi
     if [[ "$BIBI_UNKNOWN_MEAL" == "2" ]]; then node test/bibi-v7-worker.js --fixture; else node --test test/bibi-ai-pilot-regression.js; fi
   ' || {

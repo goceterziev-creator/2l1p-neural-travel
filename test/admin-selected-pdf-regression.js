@@ -12,6 +12,7 @@ const { once } = require("node:events");
 const { test } = require("node:test");
 const puppeteer = require("puppeteer");
 const sharp = require("sharp");
+const { productCheck, waitForPreparedOffer } = require("./bibi-work-result");
 const { buildLegacyOfferPrintInput } = require("../gt63-core/legacy-offer-print-input");
 const { offerRecordVersion } = require("../server/offer-record-version");
 
@@ -146,7 +147,7 @@ test(work || "saved hotel controls produce three distinct PDFs without editing t
     else void request.abort();
   });
   await page.goto(origin + "/admin");
-  await page.waitForFunction(id => Boolean(getOfferById(id)), { timeout: 10000 }, offer.id);
+  await waitForPreparedOffer(page, before);
   if (halfCent) {
     const expected = roundingCases.map(row => row.expected.toFixed(2).replace(".", ",") + "EUR");
     const compact = value => value.replace(/\s/gu, "");
@@ -183,7 +184,7 @@ test(work || "saved hotel controls produce three distinct PDFs without editing t
       admin: admin.map(value => value.replace(".", ",") + "EUR"), saved, html,
       selected: selected.map(documentPrices), comparison: documentPrices(comparison).sort()
     };
-    assert.deepEqual(observed, {
+    productCheck("deepEqual", observed, {
       admin: expected, saved: roundingCases.map(row => row.expected), html: expected,
       selected: expected.map(value => [value]), comparison: [...expected].sort()
     });
@@ -215,43 +216,43 @@ test(work || "saved hotel controls produce three distinct PDFs without editing t
       const hotel = offer.hotels[index];
       const other = offer.hotels[1 - index];
       const url = new URL(await clickedHref(controls, index));
-      assert.equal(url.origin, origin);
-      assert.equal(url.searchParams.get("mode"), "selected");
-      assert.equal(url.searchParams.get("selectedHotelId"), hotel.id);
-      assert.equal(url.searchParams.get("version"), offerRecordVersion(offer));
+      productCheck("equal", url.origin, origin);
+      productCheck("equal", url.searchParams.get("mode"), "selected");
+      productCheck("equal", url.searchParams.get("selectedHotelId"), hotel.id);
+      productCheck("equal", url.searchParams.get("version"), offerRecordVersion(offer));
       const response = await fetch(url);
       assert.equal(response.status, 200);
       const bytes = Buffer.from(await response.arrayBuffer());
-      assert.equal(bytes.subarray(0, 4).toString(), "%PDF");
+      productCheck("equal", bytes.subarray(0, 4).toString(), "%PDF");
       const file = path.join(temp, hotel.id + ".pdf");
       fs.writeFileSync(file, bytes);
       const compact = text => text.replace(/\s/gu, "");
       const text = compact(execFileSync("pdftotext", [file, "-"], { encoding: "utf8" }));
       console.log(JSON.stringify({ id: hotel.id, version: url.searchParams.get("version"),
         sha256: createHash("sha256").update(bytes).digest("hex"), text }));
-      assert.ok(text.includes("QAHarbor") && text.includes(compact(hotel.room)));
-      assert.ok(text.includes(hotel.price.toFixed(2).replace(".", ",") + "EUR"));
-      assert.ok(!text.includes(compact(other.room)) && !text.includes(other.price.toFixed(2).replace(".", ",") + "EUR"));
+      productCheck("ok", text.includes("QAHarbor") && text.includes(compact(hotel.room)));
+      productCheck("ok", text.includes(hotel.price.toFixed(2).replace(".", ",") + "EUR"));
+      productCheck("ok", !text.includes(compact(other.room)) && !text.includes(other.price.toFixed(2).replace(".", ",") + "EUR"));
       const prefix = path.join(temp, hotel.id + "-image");
       execFileSync("pdfimages", ["-png", file, prefix]);
       const extracted = fs.readdirSync(temp).filter(name => name.startsWith(path.basename(prefix)));
-      assert.ok(extracted.length > 0);
+      productCheck("ok", extracted.length > 0);
       for (const image of extracted) {
         const { channels } = await sharp(path.join(temp, image)).stats();
         const means = channels.slice(0, 3).map(channel => channel.mean);
         console.log(JSON.stringify({ id: hotel.id, image, means }));
-        assert.ok(means[index * 2] > 240 && means[1] < 15 && means[2 - index * 2] < 15);
+        productCheck("ok", means[index * 2] > 240 && means[1] < 15 && means[2 - index * 2] < 15);
       }
     }
     const writes = requests.filter(([method]) => ["POST", "PUT", "PATCH", "DELETE"].includes(method));
     const after = JSON.parse(fs.readFileSync(dbFile, "utf8"));
     const { pdfDownloads, updatedAt, ...saved } = after.offers[0];
     console.log(JSON.stringify({ writes, pdfDownloads, version: offerRecordVersion(after.offers[0]) }));
-    assert.deepEqual(writes, []);
-    assert.equal(pdfDownloads, 2);
-    assert.ok(updatedAt);
-    assert.equal(offerRecordVersion(after.offers[0]), offerRecordVersion(offer));
-    assert.deepEqual({ ...after, offers: [saved] }, before);
+    productCheck("deepEqual", writes, []);
+    productCheck("equal", pdfDownloads, 2);
+    productCheck("ok", updatedAt);
+    productCheck("equal", offerRecordVersion(after.offers[0]), offerRecordVersion(offer));
+    productCheck("deepEqual", { ...after, offers: [saved] }, before);
     return;
   }
 
