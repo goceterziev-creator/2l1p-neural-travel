@@ -381,9 +381,9 @@
 
   function optionPackageTotal(hotel = {}, input = {}) {
     const pricing = input.pricing || {};
-    const flightAmount = amount(pricing.flightAmount || input.flight?.price);
+    const flightAmount = amount(pricing.flightAmount ?? input.flight?.price);
     const hotelAmount = amount(hotel.price);
-    const transferAmount = amount(pricing.transferAmount || input.transfer?.price);
+    const transferAmount = amount(pricing.transferAmount ?? input.transfer?.price);
     const marginPercent = amount(pricing.marginPercent);
     const baseAmount = flightAmount + hotelAmount + transferAmount;
     const adjustment = Number(pricing.packageAdjustmentAmount);
