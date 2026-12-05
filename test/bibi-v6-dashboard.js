@@ -5,6 +5,7 @@ const os=require("node:os");
 const path=require("node:path");
 const http=require("node:http");
 const assert=require("node:assert/strict");
+const operations=require("./bibi-v9-operations");
 const home=path.join(os.homedir(),"gt63-bibi");
 const specs=[
  {name:"V2.1",dir:"v2-memory",commit:"8fcfe638a2a6003cc3dede6b3ac63eabfedb2030",total:7},
@@ -49,11 +50,27 @@ function v7State(){
   return {heartbeat:Number.isFinite(age)&&age>=0&&age<660000?"FRESH":"STALE",status,daily};
  }catch(e){return {heartbeat:"UNKNOWN",status:"V7 report unavailable"};}
 }
-function render(data,queue={task:"AYA-UNKNOWN-MEAL-HTML-PDF",status:"PENDING"},v7={heartbeat:"UNKNOWN"}){
- const cards=data.map(d=>`<section><h2>${esc(d.name)}</h2><small>${esc(d.commit)}</small>${d.error?`<p class="warn">${esc(d.error)}</p>`:`<div class="metrics"><span>PASS <b>${d.passed}/${d.total}</b></span><span>FAIL <b>${d.failed}</b></span><span>BLOCKED <b>${d.blocked}</b></span><span>Оставащи <b>${d.remaining}</b></span></div><p>${d.remaining===0?"Каталогът е изчерпан":"Има непроверени сценарии; необходимо е разрешено изпълнение."}</p><details><summary>Доказателства</summary><pre>${esc(JSON.stringify(d.rows,null,2))}</pre></details>`}</section>`).join("");
- return `<!doctype html><html lang="bg"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="30"><title>BIBI | GT63 QA</title><style>body{font:16px system-ui;background:#101827;color:#edf2f7;max-width:1050px;margin:32px auto;padding:0 18px}h1{font-size:32px}section{background:#1d2939;border:1px solid #37465c;border-radius:16px;padding:20px;margin:16px 0}small{overflow-wrap:anywhere;color:#a7b5c8}.metrics{display:flex;flex-wrap:wrap;gap:20px;margin:18px 0}.metrics b{display:block;font-size:24px;color:#77d9a5}.warn{color:#f8ba71}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101827;padding:12px}summary{cursor:pointer}footer{color:#a7b5c8}</style></head><body><h1>BIBI · GT63 QA Control Center</h1><p>Локален отчет · автоматично обновяване на 30 секунди · само четене</p><section><h2>Работна опашка</h2><p>${data.some(d=>d.error)?"UNKNOWN — липсва или е невалиден журнал":data.every(d=>d.remaining===0)?"Историческите каталози са изчерпани":"PENDING — има незавършени сценарии; панелът не ги стартира."}</p><p>Нова одобрена задача: <strong>${esc(queue.task)}</strong> — <strong>${esc(queue.status)}</strong></p><details><summary>Отчет на задачата</summary><pre>${esc(JSON.stringify(queue,null,2))}</pre></details><p>Няма автоматично изпълнение от този панел. V1 графикът е отделен.</p></section><section><h2>V7 — оперативен отчет</h2><p>Heartbeat: <strong>${esc(v7.heartbeat)}</strong></p><details open><summary>Дневен отчет и локални сигнали</summary><pre>${esc(JSON.stringify(v7,null,2))}</pre></details></section>${cards}<footer>Локални записи, не production acceptance. DEMO_INVENTORY е синтетичен адаптер. MACHINE authority: NONE.</footer></body></html>`;
+function v9State(v7){
+ const dir=path.join(home,"v7");
+ let report="Няма достъпен V7 heartbeat с commit за опашката.";
+ let notices=[];
+ try {
+  if(v7.status?.commit) report=operations.reportText(operations.inspect(dir,v7.status.commit));
+ } catch {
+  report="Оперативните записи са недостъпни. Нужен е преглед.";
+ }
+ try {
+  notices=operations.readNotices(path.join(home,"v9","notices"));
+ } catch {
+  notices=["Локалните известия са недостъпни. Нужен е преглед."];
+ }
+ return {report,notices};
 }
-if(process.argv[2]==="--self-test"&&process.argv.length===3){
+function render(data,queue={task:"AYA-UNKNOWN-MEAL-HTML-PDF",status:"PENDING"},v7={heartbeat:"UNKNOWN"},v9={report:"",notices:[]}){
+ const cards=data.map(d=>`<section><h2>${esc(d.name)}</h2><small>${esc(d.commit)}</small>${d.error?`<p class="warn">${esc(d.error)}</p>`:`<div class="metrics"><span>PASS <b>${d.passed}/${d.total}</b></span><span>FAIL <b>${d.failed}</b></span><span>BLOCKED <b>${d.blocked}</b></span><span>Оставащи <b>${d.remaining}</b></span></div><p>${d.remaining===0?"Каталогът е изчерпан":"Има непроверени сценарии; необходимо е разрешено изпълнение."}</p><details><summary>Доказателства</summary><pre>${esc(JSON.stringify(d.rows,null,2))}</pre></details>`}</section>`).join("");
+ return `<!doctype html><html lang="bg"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="30"><title>BIBI | GT63 QA</title><style>body{font:16px system-ui;background:#101827;color:#edf2f7;max-width:1050px;margin:32px auto;padding:0 18px}h1{font-size:32px}section{background:#1d2939;border:1px solid #37465c;border-radius:16px;padding:20px;margin:16px 0}small{overflow-wrap:anywhere;color:#a7b5c8}.metrics{display:flex;flex-wrap:wrap;gap:20px;margin:18px 0}.metrics b{display:block;font-size:24px;color:#77d9a5}.warn{color:#f8ba71}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101827;padding:12px}summary{cursor:pointer}footer{color:#a7b5c8}</style></head><body><h1>BIBI · GT63 QA Control Center</h1><p>Локален отчет · автоматично обновяване на 30 секунди · само четене</p><section><h2>Работна опашка</h2><p>${data.some(d=>d.error)?"UNKNOWN — липсва или е невалиден журнал":data.every(d=>d.remaining===0)?"Историческите каталози са изчерпани":"PENDING — има незавършени сценарии; панелът не ги стартира."}</p><p>Нова одобрена задача: <strong>${esc(queue.task)}</strong> — <strong>${esc(queue.status)}</strong></p><details><summary>Отчет на задачата</summary><pre>${esc(JSON.stringify(queue,null,2))}</pre></details><p>Няма автоматично изпълнение от този панел. V1 графикът е отделен.</p></section><section><h2>V7 — оперативен отчет</h2><p>Heartbeat: <strong>${esc(v7.heartbeat)}</strong></p><details open><summary>Дневен отчет и локални сигнали</summary><pre>${esc(JSON.stringify(v7,null,2))}</pre></details></section><section><h2>V9 — дневен отчет</h2><pre>${esc(v9.report)}</pre><details><summary>Запазени локални известия</summary><pre>${esc(v9.notices.join("\n") || "Няма записани известия.")}</pre></details></section>${cards}<footer>Локални записи, не production acceptance. DEMO_INVENTORY е синтетичен адаптер. MACHINE authority: NONE.</footer></body></html>`;
+}
+if(require.main===module && process.argv[2]==="--self-test"&&process.argv.length===3){
  const spec=specs[0],row={commit:spec.commit,scenario:"AYA04-UNKNOWN",status:"PASS"};
  const raw=JSON.stringify(row)+"\n";
  assert.equal(summarize(spec,raw).passed,1);
@@ -64,10 +81,14 @@ if(process.argv[2]==="--self-test"&&process.argv.length===3){
  assert.match(render([summarize(spec,raw)]),/QA Control Center/);
  console.log("BIBI V6 self-test PASS (6 checks)");process.exit(0);
 }
+module.exports={render};
+if(require.main===module){
 assert.equal(process.argv.length,2,"No arbitrary arguments");
 const server=http.createServer((req,res)=>{
  if(req.method!=="GET"||req.url!=="/"){res.writeHead(404);res.end();return;}
- const body=render(collect(),queueState(),v7State());res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"});res.end(body);
+ const v7=v7State();
+ const body=render(collect(),queueState(),v7,v9State(v7));res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"});res.end(body);
 });
 server.on("error",e=>{console.error("BIBI V6 BLOCKED:",e.message);process.exitCode=1;});
 server.listen(8765,"127.0.0.1",()=>console.log("BIBI V6: http://127.0.0.1:8765/ (local read-only dashboard; Ctrl+C to stop)"));
+}
