@@ -2030,7 +2030,7 @@ function renderWorkspaceCommandBar(offer = {}) {
       <div class="workspace-command-group primary">
         <a href="/api/offers/${id}/qa-preview" target="_blank">Internal QA</a>
         <a href="/api/offers/view/${id}" target="_blank">Client view</a>
-        <a href="${escapeHtml(getPdfOfferUrl(offer.id))}" target="_blank">Current PDF</a>
+        <span data-workspace-pdf-actions aria-live="polite">Зареждане на PDF…</span>
       </div>
       <div class="workspace-command-group workflow">
         <button type="button" ${capabilityAttrs("offers.update")} onclick="setStatus('${id}', 'sent')">Sent</button>
@@ -2050,21 +2050,31 @@ function renderWorkspaceCommandBar(offer = {}) {
   `;
 }
 
-async function renderSavedHotelPdfLinks(container, offerId) {
+async function renderWorkspacePdfLinks(actions, hotelLinks, offerId) {
   try {
     const detail = await fetchJson(`/api/offers/${encodeURIComponent(offerId)}?selectedPdfOptions=1`, { cache: "no-store" });
-    if (!detail || !container.isConnected) return;
+    if (!detail || !actions.isConnected || activeWorkspaceOfferId !== offerId) return;
+    if (!detail.offerVersion) throw new Error("Missing saved offer version");
     const options = detail.selectedPdfOptions || [];
-    container.innerHTML = options.map(({ name, room, selectedHotelId }) => {
-      const label = escapeHtml([name, room].filter(Boolean).join(" · ") || "Записан хотел");
-      const query = new URLSearchParams({ mode: "selected", selectedHotelId, version: detail.offerVersion });
+    const pdfLink = (mode, label, selectedHotelId) => {
+      const query = new URLSearchParams({ mode, version: detail.offerVersion });
+      if (selectedHotelId) query.set("selectedHotelId", selectedHotelId);
       const href = `/api/offers/${encodeURIComponent(offerId)}/pdf?${query}`;
-      return `<div><span>${label}</span> ${selectedHotelId && detail.offerVersion
-        ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener">PDF за този хотел</a>`
+      return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener">${label}</a>`;
+    };
+    actions.outerHTML = options.length
+      ? pdfLink("selected", "Selected PDF") + (options.length >= 2 ? pdfLink("comparison", "Comparison PDF") : "")
+      : "<span>Няма записани хотелски варианти.</span>";
+    if (!hotelLinks) return;
+    hotelLinks.innerHTML = options.map(({ name, room, selectedHotelId }) => {
+      const label = escapeHtml([name, room].filter(Boolean).join(" · ") || "Записан хотел");
+      return `<div><span>${label}</span> ${selectedHotelId
+        ? pdfLink("selected", "PDF за този хотел", selectedHotelId)
         : "<small>PDF е недостъпен: липсва уникален записан ID с еднозначно съответствие.</small>"}</div>`;
     }).join("") || "Няма записани хотелски варианти.";
   } catch {
-    container.textContent = "Записаните хотелски варианти не са достъпни.";
+    actions.textContent = "PDF действията не са достъпни.";
+    if (hotelLinks) hotelLinks.textContent = "Записаните хотелски варианти не са достъпни.";
   }
 }
 
@@ -2238,7 +2248,6 @@ function renderOfferWorkspace(offerId = activeWorkspaceOfferId) {
     ${activeWorkspaceTab === "assets" ? renderWorkspaceSection("assets", "Assets", `
       <div class="workspace-asset-grid">
         <a class="workspace-asset-card" href="/api/offers/view/${escapeHtml(offer.id)}" target="_blank"><span>Client Page</span><strong>Open</strong></a>
-        <a class="workspace-asset-card" href="${escapeHtml(getPdfOfferUrl(offer.id))}" target="_blank"><span>Document</span><strong>Current PDF</strong></a>
         <button class="workspace-asset-card" type="button" onclick="copyOfferLink('${escapeHtml(offer.id)}')"><span>Share Link</span><strong>Copy</strong></button>
       </div>
       <div class="workspace-asset-note" data-saved-hotel-pdfs>Зареждане на записаните хотели…</div>
@@ -2257,8 +2266,8 @@ function renderOfferWorkspace(offerId = activeWorkspaceOfferId) {
   document.body.classList.add("workspace-focus");
   drawer.setAttribute("tabindex", "-1");
   reflectCapabilities(drawer);
-  const pdfLinks = drawer.querySelector("[data-saved-hotel-pdfs]");
-  if (pdfLinks) void renderSavedHotelPdfLinks(pdfLinks, offer.id);
+  void renderWorkspacePdfLinks(drawer.querySelector("[data-workspace-pdf-actions]"),
+    drawer.querySelector("[data-saved-hotel-pdfs]"), offer.id);
   persistNavigationState();
   setTimeout(() => drawer.focus(), 0);
 }
