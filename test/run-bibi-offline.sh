@@ -3,7 +3,14 @@
 set -euo pipefail
 umask 077
 mode=0
-if [[ $# -eq 1 && "$1" == "--unknown-meal" ]]; then mode=1; elif [[ $# -eq 1 && "$1" == "--v7-price-delta" ]]; then mode=2; elif [[ $# -ne 0 ]]; then exit 2; fi
+operational_work=""
+case "$#:${1-}" in
+  0:) ;;
+  1:--unknown-meal) mode=1 ;;
+  1:--v7-price-delta) mode=2 ;;
+  1:AYA-PRICE-HALF-CENT-PARITY|1:AYA-SELECTED-PDF-SAME-NAME-DISTINCT-ID) operational_work="$1" ;;
+  *) exit 2 ;;
+esac
 fail() { printf 'BIBI BLOCKED: %s\n' "$*" >&2; exit 1; }
 command -v bwrap >/dev/null || fail "bubblewrap is required"
 command -v git >/dev/null || fail "git is required"
@@ -19,6 +26,9 @@ if [[ ! -x "$browser" ]]; then
   browser_mount=(--ro-bind /opt/google/chrome /opt/google/chrome)
 fi
 [[ -x /usr/bin/pdftotext ]] || fail "pdftotext is required"
+if [[ "$operational_work" == "AYA-SELECTED-PDF-SAME-NAME-DISTINCT-ID" ]]; then
+  [[ -x /usr/bin/pdfimages ]] || fail "pdfimages is required"
+fi
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 # Only tracked source from exact HEAD; never copy local .env files or runtime databases.
@@ -41,12 +51,26 @@ timeout 180s bwrap --unshare-all --die-with-parent --new-session \
   --chdir /work --clearenv \
   --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv HOME /tmp \
   --setenv TMPDIR /tmp --setenv NODE_ENV test --setenv BIBI_UNKNOWN_MEAL "$mode" \
+  --setenv BIBI_OPERATIONAL_WORK "$operational_work" \
   --setenv PUPPETEER_EXECUTABLE_PATH "$browser" \
   --setenv REGRESSION_LIBRARY_DIR /tmp/regression-library \
   --setenv GEMINI_INTAKE_TEST_DIR /tmp/gemini-intake-test \
   /bin/bash -euc '
     # Require operational IPv4 loopback and no non-loopback interfaces.
     node -e "const n=require(\"node:os\").networkInterfaces(); if(Object.keys(n).some(k=>k!==\"lo\") || !n.lo?.some(a=>a.address===\"127.0.0.1\" && a.internal)) process.exit(1)"
+    if [[ -n "$BIBI_OPERATIONAL_WORK" ]]; then
+      if node --test test/admin-selected-pdf-regression.js; then
+        printf "BIBI WORK RESULT: PASS\n"
+      else
+        printf "BIBI WORK RESULT: FAIL\n"
+        exit 10
+      fi
+      exit 0
+    fi
     if [[ "$BIBI_UNKNOWN_MEAL" == "2" ]]; then node test/bibi-v7-worker.js --fixture; else node --test test/bibi-ai-pilot-regression.js; fi
-  ' || fail "isolated pilot unavailable or failed; no outside-sandbox retry"
+  ' || {
+    status=$?
+    if [[ -n "$operational_work" && "$status" -eq 10 ]]; then exit 10; fi
+    fail "isolated pilot unavailable or failed; no outside-sandbox retry"
+  }
 

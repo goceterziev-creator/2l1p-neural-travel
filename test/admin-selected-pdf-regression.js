@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { createHmac } = require("node:crypto");
+const { createHash, createHmac } = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const Module = require("node:module");
@@ -15,7 +15,12 @@ const sharp = require("sharp");
 const { buildLegacyOfferPrintInput } = require("../gt63-core/legacy-offer-print-input");
 const { offerRecordVersion } = require("../server/offer-record-version");
 
-test("saved hotel controls produce three distinct PDFs without editing the offer", { timeout: 120000 }, async t => {
+const work = process.env.BIBI_OPERATIONAL_WORK;
+const halfCent = work === "AYA-PRICE-HALF-CENT-PARITY";
+const sameName = work === "AYA-SELECTED-PDF-SAME-NAME-DISTINCT-ID";
+assert.ok(!work || halfCent || sameName, "Unknown operational fixture");
+
+test(work || "saved hotel controls produce three distinct PDFs without editing the offer", { timeout: 120000 }, async t => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "aya-admin-pdfs-"));
   const dbFile = path.join(temp, "db.json");
   const requests = [];
@@ -84,6 +89,40 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
   harness.paths = Module._nodeModulePaths(path.dirname(filename));
   harness._compile(fs.readFileSync(filename, "utf8") + "\nmodule.exports.fixtureApp = app; module.exports.fixtureProjection = clientProposalProjection;\n", filename);
   app = harness.exports.fixtureApp;
+  const roundingCases = [10099, 10100, 10101].map((cents, index) => {
+    // Exact 0.5% markup, with round-half-up applied to the rational number of cents.
+    const expected = Number((BigInt(cents) * 1005n + 500n) / 1000n) / 100;
+    return { id: `round-${index}`, name: `Rounding Hotel ${index}`, price: cents / 100, expected };
+  });
+  if (halfCent) {
+    Object.assign(offer, {
+      markupPercent: 0.5, flightPrice: 0, transferPrice: 0, finalPrice: undefined,
+      hotels: roundingCases.map(({ id, name, price }, index) => ({
+        ...hotels[index], id, name, price, images: []
+      }))
+    });
+    db.offers = roundingCases.map((fixture, index) => {
+      const normalized = harness.exports.normalizeOffer({
+        ...offer, id: `QA-ROUND-${index}`, hotelPrice: fixture.price,
+        hotels: offer.hotels.map((hotel, i) => ({ ...hotel, selected: i === index }))
+      });
+      normalized.proposalInput = buildLegacyOfferPrintInput(normalized);
+      normalized.proposalTemplate = normalized.proposalInput.proposalTemplate;
+      return normalized;
+    });
+    fs.writeFileSync(dbFile, JSON.stringify(db));
+  }
+  if (sameName) {
+    offer.markupPercent = 0;
+    offer.finalPrice = 311.17;
+    offer.hotels = hotels.slice(0, 2).map((hotel, index) => ({
+      ...hotel, id: ["qa-harbor-a", "qa-harbor-b"][index], name: "QA Harbor",
+      room: index ? "Blue Suite" : "Red Studio", price: index ? 427.83 : 311.17,
+      occupancy: { ...hotel.occupancy, rooms: 1 }
+    }));
+    db.offers = [offer];
+    fs.writeFileSync(dbFile, JSON.stringify(db));
+  }
   const before = JSON.parse(fs.readFileSync(dbFile, "utf8"));
 
   const session = userId => {
@@ -91,8 +130,10 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
     return `${payload}.${createHmac("sha256", secret).update(payload).digest("base64url")}`;
   };
   const detail = `${origin}/api/offers/${offer.id}?selectedPdfOptions=1`;
-  assert.equal((await fetch(detail)).status, 401);
-  assert.equal((await fetch(detail, { headers: { Cookie: `aya_session=${session("OTHER")}` } })).status, 403);
+  if (!work) {
+    assert.equal((await fetch(detail)).status, 401);
+    assert.equal((await fetch(detail, { headers: { Cookie: `aya_session=${session("OTHER")}` } })).status, 403);
+  }
 
   const browser = await puppeteer.launch({ headless: true, pipe: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   t.after(() => browser.close());
@@ -106,13 +147,55 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
   });
   await page.goto(origin + "/admin");
   await page.waitForFunction(id => Boolean(getOfferById(id)), { timeout: 10000 }, offer.id);
+  if (halfCent) {
+    const expected = roundingCases.map(row => row.expected.toFixed(2).replace(".", ",") + "EUR");
+    const compact = value => value.replace(/\s/gu, "");
+    const admin = [];
+    for (const fixture of roundingCases) {
+      admin.push(await page.evaluate(data => {
+        for (const [id, value] of Object.entries({
+          hotelPrice: data.price, flightPrice: 0, transferPrice: 0, markupPercent: 0.5, finalPrice: ""
+        })) document.getElementById(id).value = value;
+        return calculatePricing().final.toFixed(2);
+      }, fixture));
+    }
+    await page.goto(`${origin}/api/offers/view/${db.offers[0].id}`);
+    const html = await page.$$eval(".v11-option-price strong", items => items.map(item => item.textContent.replace(/\s/gu, "")));
+    const documentPrices = text => [...new Set(text.match(/\d+,\d{2}EUR/gu) || [])];
+    const pdf = async (mode, index) => {
+      const saved = db.offers[index];
+      const query = new URLSearchParams({ mode, version: offerRecordVersion(saved) });
+      if (mode === "selected") query.set("selectedHotelId", roundingCases[index].id);
+      const response = await fetch(`${origin}/api/offers/${saved.id}/pdf?${query}`);
+      if (!response.ok) assert.fail(`${mode} ${index}: HTTP ${response.status} ${await response.text()}`);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      assert.equal(bytes.subarray(0, 4).toString(), "%PDF");
+      const text = compact(execFileSync("pdftotext", ["-", "-"], { input: bytes, encoding: "utf8" }));
+      console.log(JSON.stringify({ mode, id: roundingCases[index].id, sha256: createHash("sha256").update(bytes).digest("hex"), prices: documentPrices(text) }));
+      return text;
+    };
+    const saved = JSON.parse(fs.readFileSync(dbFile, "utf8")).offers.map(offer => offer.finalPrice);
+    console.log(JSON.stringify({ expected, admin, saved, html }));
+    const selected = [];
+    for (const index of roundingCases.keys()) selected.push(await pdf("selected", index));
+    const comparison = await pdf("comparison", 0);
+    const observed = {
+      admin: admin.map(value => value.replace(".", ",") + "EUR"), saved, html,
+      selected: selected.map(documentPrices), comparison: documentPrices(comparison).sort()
+    };
+    assert.deepEqual(observed, {
+      admin: expected, saved: roundingCases.map(row => row.expected), html: expected,
+      selected: expected.map(value => [value]), comparison: [...expected].sort()
+    });
+    return;
+  }
   await page.evaluate(id => {
     hotels = [{ id: "unsaved", name: "Unsaved form hotel", price: 9999 }];
     openOfferWorkspace(id);
     setWorkspaceTab("assets");
   }, offer.id);
   const controls = "[data-saved-hotel-pdfs] a";
-  await page.waitForFunction(selector => document.querySelectorAll(selector).length === 3, { timeout: 10000 }, controls);
+  await page.waitForFunction((selector, count) => document.querySelectorAll(selector).length === count, { timeout: 10000 }, controls, offer.hotels.length);
   assert.equal(await page.$('.workspace-asset-card[href*="/pdf"]'), null);
 
   // Capture the real link click and obtain the bytes without opening a PDF viewer.
@@ -126,6 +209,51 @@ test("saved hotel controls produce three distinct PDFs without editing the offer
     link.click();
     return href;
   }, index);
+
+  if (sameName) {
+    for (const index of [1, 0]) {
+      const hotel = offer.hotels[index];
+      const other = offer.hotels[1 - index];
+      const url = new URL(await clickedHref(controls, index));
+      assert.equal(url.origin, origin);
+      assert.equal(url.searchParams.get("mode"), "selected");
+      assert.equal(url.searchParams.get("selectedHotelId"), hotel.id);
+      assert.equal(url.searchParams.get("version"), offerRecordVersion(offer));
+      const response = await fetch(url);
+      assert.equal(response.status, 200);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      assert.equal(bytes.subarray(0, 4).toString(), "%PDF");
+      const file = path.join(temp, hotel.id + ".pdf");
+      fs.writeFileSync(file, bytes);
+      const compact = text => text.replace(/\s/gu, "");
+      const text = compact(execFileSync("pdftotext", [file, "-"], { encoding: "utf8" }));
+      console.log(JSON.stringify({ id: hotel.id, version: url.searchParams.get("version"),
+        sha256: createHash("sha256").update(bytes).digest("hex"), text }));
+      assert.ok(text.includes("QAHarbor") && text.includes(compact(hotel.room)));
+      assert.ok(text.includes(hotel.price.toFixed(2).replace(".", ",") + "EUR"));
+      assert.ok(!text.includes(compact(other.room)) && !text.includes(other.price.toFixed(2).replace(".", ",") + "EUR"));
+      const prefix = path.join(temp, hotel.id + "-image");
+      execFileSync("pdfimages", ["-png", file, prefix]);
+      const extracted = fs.readdirSync(temp).filter(name => name.startsWith(path.basename(prefix)));
+      assert.ok(extracted.length > 0);
+      for (const image of extracted) {
+        const { channels } = await sharp(path.join(temp, image)).stats();
+        const means = channels.slice(0, 3).map(channel => channel.mean);
+        console.log(JSON.stringify({ id: hotel.id, image, means }));
+        assert.ok(means[index * 2] > 240 && means[1] < 15 && means[2 - index * 2] < 15);
+      }
+    }
+    const writes = requests.filter(([method]) => ["POST", "PUT", "PATCH", "DELETE"].includes(method));
+    const after = JSON.parse(fs.readFileSync(dbFile, "utf8"));
+    const { pdfDownloads, updatedAt, ...saved } = after.offers[0];
+    console.log(JSON.stringify({ writes, pdfDownloads, version: offerRecordVersion(after.offers[0]) }));
+    assert.deepEqual(writes, []);
+    assert.equal(pdfDownloads, 2);
+    assert.ok(updatedAt);
+    assert.equal(offerRecordVersion(after.offers[0]), offerRecordVersion(offer));
+    assert.deepEqual({ ...after, offers: [saved] }, before);
+    return;
+  }
 
   await t.test("workspace exposes versioned Selected and Comparison documents by saved hotel count", async () => {
     const commands = '.workspace-command-group.primary a[href*="/pdf?"]';
