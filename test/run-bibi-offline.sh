@@ -9,7 +9,14 @@ command -v tar >/dev/null || fail "tar is required"
 repo="$(git rev-parse --show-toplevel)" || fail "not a Git checkout"
 commit="$(git -C "$repo" rev-parse HEAD)"
 [[ -d "$repo/node_modules" ]] || fail "locked npm dependencies must already be installed"
-[[ -x /usr/bin/chromium && -x /usr/bin/pdftotext ]] || fail "Chromium and pdftotext are required"
+browser=/usr/bin/chromium
+browser_mount=()
+if [[ ! -x "$browser" ]]; then
+  browser=/opt/google/chrome/google-chrome
+  [[ -x "$browser" ]] || fail "Chromium or Google Chrome is required"
+  browser_mount=(--ro-bind /opt/google/chrome /opt/google/chrome)
+fi
+[[ -x /usr/bin/pdftotext ]] || fail "pdftotext is required"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 # Only tracked source from exact HEAD; never copy local .env files or runtime databases.
@@ -26,12 +33,13 @@ timeout 180s bwrap --unshare-all --die-with-parent --new-session \
   --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
   --ro-bind-try /etc/fonts /etc/fonts --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache \
   --ro-bind-try /etc/chromium /etc/chromium \
+  "${browser_mount[@]}" \
   --dev /dev --proc /proc --tmpfs /tmp --dir /home \
   --ro-bind "$work" /work --ro-bind "$repo/node_modules" /work/node_modules \
   --chdir /work --clearenv \
   --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv HOME /tmp \
   --setenv TMPDIR /tmp --setenv NODE_ENV test \
-  --setenv PUPPETEER_EXECUTABLE_PATH /usr/bin/chromium \
+  --setenv PUPPETEER_EXECUTABLE_PATH "$browser" \
   --setenv REGRESSION_LIBRARY_DIR /tmp/regression-library \
   --setenv GEMINI_INTAKE_TEST_DIR /tmp/gemini-intake-test \
   /bin/bash -euc '
