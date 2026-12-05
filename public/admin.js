@@ -1129,10 +1129,10 @@ function calculatePricing() {
   const markup = num("markupPercent");
   const currency = $("currency")?.value || "EUR";
 
-  const base = flight + hotel + transfer;
-  const autoFinal = base + base * (markup / 100);
-  const override = $("finalPrice")?.value ? Number($("finalPrice").value) : 0;
-  const final = override > 0 ? override : autoFinal;
+  const { commercialPrice, sumCommercialAmounts } = globalThis.GT63PresentationViewModel;
+  const components = [flight, hotel, transfer];
+  const base = sumCommercialAmounts(components);
+  const final = commercialPrice(components, markup, $("finalPrice")?.value);
   const profit = final - base;
 
   if ($("basePrice")) {
@@ -1158,7 +1158,7 @@ function syncLegacyFieldsFromBuilder() {
   const firstFlight = flights[0] || {};
   if (adminBaggageInputEdited("flightBaggage")) firstFlight.baggage = readAdminBaggageInput("flightBaggage", firstFlight.baggage);
   const hotel = selectedHotel();
-  const flightTotal = flights.reduce((sum, flight) => sum + Number(flight.price || 0), 0);
+  const flightTotal = globalThis.GT63PresentationViewModel.sumCommercialAmounts(flights.map(flight => flight.price));
 
   setValue("flightAirline", firstFlight.airline || "");
   setValue("flightRoute", firstFlight.route || "");

@@ -1321,6 +1321,20 @@ function clientProposalProjection(offer, options = {}, forPrint = false) {
     delete raw.selection;
   }
   if (!raw || (!forPrint && !offer.proposalTemplate?.selected)) return null;
+  if (!options.imagesPrepared && snapshot && typeof offer.finalOverride !== "boolean") {
+    raw = { ...raw, pricing: { ...raw.pricing, legacyUnclassifiedAdjustment: true } };
+  }
+  if (!options.imagesPrepared && snapshot && !offer.smartImportIntakeId
+    && typeof offer.finalOverride === "boolean" && getHotels(offer).length) {
+    // Update the client projection from saved prices without rewriting presentation evidence.
+    const { pricing } = buildLegacyOfferPrintInput(offer);
+    const savedPrice = hotel => {
+      if (!hotel) return hotel;
+      const saved = hotelOccupancyQa.matchingSavedHotel(hotel, offer);
+      return saved ? { ...hotel, price: saved.price } : hotel;
+    };
+    raw = { ...raw, pricing, hotel: savedPrice(raw.hotel), hotelOptions: safeArray(raw.hotelOptions).map(savedPrice) };
+  }
   const input = hotelOccupancyQa.applyToInput(options.imagesPrepared ? raw :
     hotelPersistence.projectPersistedHotelImages(raw, offer, { canonicalOnly: !!offer.proposalInput }), offer);
   if (!forPrint && options.selectedHotelId) {
@@ -2145,12 +2159,12 @@ function normalizeProposalInputForOffer(value = {}) {
   return withNormalizedHotelAvailability(input);
 }
 
-function normalizeOffer(body = {}) {
+function normalizeOffer(body = {}, previous) {
 const inputFlights = uniqueOfferFlights(Array.isArray(body.flights) ? body.flights : []);
 const inputHotels = Array.isArray(body.hotels) ? body.hotels : [];
 
 const calculatedFlightPrice = inputFlights.length
-  ? inputFlights.reduce((sum, f) => sum + toNumber(f.price, 0), 0)
+  ? presentationViewModel.sumCommercialAmounts(inputFlights.map(f => f.price))
   : toNumber(body.flightPrice, 0);
 
 const selectedHotelInput =
@@ -2171,17 +2185,18 @@ const flightPrice = calculatedFlightPrice;
   const hotelPrice = calculatedHotelPrice;
   const transferPrice = toNumber(body.transferPrice, 0);
 
-  const basePrice = flightPrice + hotelPrice + transferPrice;
+  const components = [flightPrice, hotelPrice, transferPrice];
+  const basePrice = presentationViewModel.sumCommercialAmounts(components);
   const markupPercent = toNumber(body.markupPercent, 0);
 
-  const finalOverride = body.finalPrice === "" || body.finalPrice == null
-    ? 0
-    : toNumber(body.finalPrice, 0);
-
-  const finalPrice = finalOverride > 0
-    ? finalOverride
-    : basePrice + basePrice * (markupPercent / 100);
-
+  const finalOverride = toNumber(body.finalPrice, 0) > 0;
+  const historicalPricing = !finalOverride && previous && typeof previous.finalOverride !== "boolean"
+    && toNumber(previous.finalPrice, 0) > 0 ? buildLegacyOfferPrintInput(previous).pricing : null;
+  const preserveHistoricalFinal = historicalPricing
+    && flightPrice === historicalPricing.flightAmount && hotelPrice === historicalPricing.hotelAmount
+    && transferPrice === historicalPricing.transferAmount && markupPercent === historicalPricing.marginPercent;
+  const finalPrice = preserveHistoricalFinal ? Number(previous.finalPrice)
+    : presentationViewModel.commercialPrice(components, markupPercent, body.finalPrice);
   const margin = finalPrice - basePrice;
 
   const { valid: hotelImages, invalid: invalidHotelImages } = sanitizeHotelImages(body.hotelImages);
@@ -2305,7 +2320,8 @@ const hotels = inputHotels.length
     transferPrice: Number(transferPrice.toFixed(2)),
     basePrice: Number(basePrice.toFixed(2)),
     markupPercent: Number(markupPercent.toFixed(2)),
-    finalPrice: Number(finalPrice.toFixed(2)),
+    finalPrice,
+    ...(!preserveHistoricalFinal ? { finalOverride } : {}),
     margin: Number(margin.toFixed(2)),
     validUntil: createValidity(body.validForDays, body.customValidUntil),
     createdAt: body.createdAt || new Date().toISOString(),
@@ -8059,17 +8075,9 @@ async function renderOfferHtml(offer, options = {}) {
   }));
   const hasSelectedHotel = normalizedHotels.some((hotel) => Boolean(hotel.selected));
   const orderedHotels = normalizedHotels.slice().sort((a, b) => Number(Boolean(b.selected)) - Number(Boolean(a.selected)));
-  const flightOptionBase = legacyDocumentInput.pricing.flightAmount;
-  const transferOptionBase = legacyDocumentInput.pricing.transferAmount;
-  const markupMultiplier = 1 + toNumber(offer.markupPercent, 0) / 100;
-  const optionPriceAdjustment = Number(legacyDocumentInput.pricing.packageAdjustmentAmount || 0);
-  const hotelOptionPrices = orderedHotels.map((hotel) => {
-    const hotelPrice = toNumber(hotel.price, 0);
-    const calculatedOptionPrice = (flightOptionBase + hotelPrice + transferOptionBase) * markupMultiplier + optionPriceAdjustment;
-    return hotel.selected && toNumber(offer.finalPrice, 0) > 0
-      ? toNumber(offer.finalPrice, 0)
-      : calculatedOptionPrice;
-  });
+  const hotelOptionPrices = orderedHotels.map(hotel => hotel.selected && toNumber(offer.finalPrice, 0) > 0
+    ? toNumber(offer.finalPrice, 0)
+    : presentationViewModel.optionPackageTotal(hotel, legacyDocumentInput));
 
   const whatsappOptions = forPdf ? [] : await Promise.all((orderedHotels.length ? orderedHotels : [{}]).map(async (hotel, index) => {
     const url = new URL(clientLink);
@@ -8110,11 +8118,7 @@ async function renderOfferHtml(offer, options = {}) {
     const optionLabel = clientSelected
       ? "\u0412\u0430\u0448\u0438\u044F\u0442 \u0445\u043E\u0442\u0435\u043B"
       : `\u0425\u043e\u0442\u0435\u043b \u043e\u043f\u0446\u0438\u044f ${index + 1}`;
-    const hotelPrice = toNumber(hotel.price, 0);
-    const calculatedOptionPrice = (flightOptionBase + hotelPrice + transferOptionBase) * markupMultiplier + optionPriceAdjustment;
-    const clientOptionPrice = isSelected && toNumber(offer.finalPrice, 0) > 0
-      ? toNumber(offer.finalPrice, 0)
-      : calculatedOptionPrice;
+    const clientOptionPrice = hotelOptionPrices[index];
     const optionTone = resolveHotelOptionTone(clientOptionPrice, hotelOptionPrices);
     const detailValue = (value) => {
       const text = cleanText(value);
@@ -9512,7 +9516,7 @@ app.put("/api/offers/:id", requireCapability("offers.update"), async (req, res) 
       assertFlightDataConsistency(req.body);
       const offerBody = bindAppliedSmartImportIntake(req.body, db, req, previous);
       const normalized = bindHotelClassificationCorrections(
-        preserveReviewedHotelImages(normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req, previous)), previous, db, req), previous, req
+        preserveReviewedHotelImages(normalizeOffer(bindSmartImportOfferPrices(offerBody, db, req, previous), previous), previous, db, req), previous, req
       );
       const previousWarnings = uniqueWarnings(previous.validationWarnings).join("\n");
       const nextWarnings = uniqueWarnings(normalized.validationWarnings).join("\n");

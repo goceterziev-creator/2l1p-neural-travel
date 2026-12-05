@@ -379,6 +379,46 @@
     return Number.isFinite(diff) && diff > 0 ? `${diff} нощувки` : "";
   }
 
+  // Work on decimal digits until the final cent rounding, never on a binary product.
+  function decimal(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number === 0) return { units: 0n, scale: 0 };
+    const [digits, exponent = "0"] = String(number).split("e");
+    const scale = (digits.split(".")[1]?.length || 0) - Number(exponent);
+    const units = BigInt(digits.replace(".", ""));
+    return scale < 0 ? { units: units * 10n ** BigInt(-scale), scale: 0 } : { units, scale };
+  }
+
+  function addDecimals(values) {
+    const scale = Math.max(0, ...values.map(value => value.scale));
+    const units = values.reduce((sum, value) => sum + value.units * 10n ** BigInt(scale - value.scale), 0n);
+    return { units, scale };
+  }
+
+  function decimalNumber({ units, scale }) {
+    return Number(`${units}e-${scale}`);
+  }
+
+  function sumCommercialAmounts(values) {
+    return decimalNumber(addDecimals(values.map(decimal)));
+  }
+
+  function commercialPrice(components, markup, override, adjustment = 0) {
+    const base = addDecimals(components.map(decimal));
+    const rate = decimal(markup);
+    const markedUp = {
+      units: base.units * (100n * 10n ** BigInt(rate.scale) + rate.units),
+      scale: base.scale + rate.scale + 2
+    };
+    const { units, scale } = Number(override) > 0
+      ? decimal(override)
+      : addDecimals([markedUp, decimal(adjustment)]);
+    const divisor = 10n ** BigInt(Math.max(0, scale - 2));
+    const magnitude = (units < 0n ? -units : units) * 10n ** BigInt(Math.max(0, 2 - scale));
+    const cents = (magnitude + divisor / 2n) / divisor;
+    return decimalNumber({ units: units < 0n ? -cents : cents, scale: 2 });
+  }
+
   function optionPackageTotal(hotel = {}, input = {}) {
     const pricing = input.pricing || {};
     const flightAmount = amount(pricing.flightAmount ?? input.flight?.price);
@@ -387,8 +427,15 @@
     const marginPercent = amount(pricing.marginPercent);
     const baseAmount = flightAmount + hotelAmount + transferAmount;
     const adjustment = Number(pricing.packageAdjustmentAmount);
+    if (pricing.savedHotelId && hotel.id === pricing.savedHotelId && amount(pricing.totalAmount) > 0) {
+      return amount(pricing.totalAmount);
+    }
     if (baseAmount <= 0) return amount(pricing.totalAmount);
-    return (baseAmount * (1 + marginPercent / 100)) + (Number.isFinite(adjustment) ? adjustment : 0);
+    // Historical records have no reliable split between an override and rounding residual.
+    if (pricing.legacyUnclassifiedAdjustment) {
+      return (baseAmount * (1 + marginPercent / 100)) + (Number.isFinite(adjustment) ? adjustment : 0);
+    }
+    return commercialPrice([flightAmount, hotelAmount, transferAmount], marginPercent, null, adjustment);
   }
 
   function optionPositionSummary(hotel = {}, hotelOptions = [], input = {}) {
@@ -677,6 +724,8 @@
     numericStars,
     normalizeRoomsLeft,
     roomsLeftLabel,
+    commercialPrice,
+    sumCommercialAmounts,
     optionPackageTotal,
     optionPositionSummary,
     resolvePrintModeContract,
