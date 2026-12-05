@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "projects": [
+    {
+      "id": "future-project-template",
+      "enabled": false,
+      "commit": null,
+      "permissions": {
+        "execution": false,
+        "network": false,
+        "production": false,
+        "approvalRequired": true
+      },
+      "paths": {
+        "workspace": "projects/future-project-template/workspace",
+        "approvals": "projects/future-project-template/approvals",
+        "evidence": "projects/future-project-template/evidence",
+        "qaMemory": "projects/future-project-template/qa-memory"
+      }
+    }
+  ]
+}

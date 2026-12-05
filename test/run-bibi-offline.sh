@@ -2,6 +2,8 @@
 # Bibi pilot: fail-closed, offline, disposable Linux execution.
 set -euo pipefail
 umask 077
+mode=0
+if [[ $# -eq 1 && "$1" == "--unknown-meal" ]]; then mode=1; elif [[ $# -eq 1 && "$1" == "--v7-price-delta" ]]; then mode=2; elif [[ $# -ne 0 ]]; then exit 2; fi
 fail() { printf 'BIBI BLOCKED: %s\n' "$*" >&2; exit 1; }
 command -v bwrap >/dev/null || fail "bubblewrap is required"
 command -v git >/dev/null || fail "git is required"
@@ -38,13 +40,13 @@ timeout 180s bwrap --unshare-all --die-with-parent --new-session \
   --ro-bind "$work" /work --ro-bind "$repo/node_modules" /work/node_modules \
   --chdir /work --clearenv \
   --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv HOME /tmp \
-  --setenv TMPDIR /tmp --setenv NODE_ENV test \
+  --setenv TMPDIR /tmp --setenv NODE_ENV test --setenv BIBI_UNKNOWN_MEAL "$mode" \
   --setenv PUPPETEER_EXECUTABLE_PATH "$browser" \
   --setenv REGRESSION_LIBRARY_DIR /tmp/regression-library \
   --setenv GEMINI_INTAKE_TEST_DIR /tmp/gemini-intake-test \
   /bin/bash -euc '
     # Require operational IPv4 loopback and no non-loopback interfaces.
     node -e "const n=require(\"node:os\").networkInterfaces(); if(Object.keys(n).some(k=>k!==\"lo\") || !n.lo?.some(a=>a.address===\"127.0.0.1\" && a.internal)) process.exit(1)"
-    node --test test/bibi-ai-pilot-regression.js
+    if [[ "$BIBI_UNKNOWN_MEAL" == "2" ]]; then node test/bibi-v7-worker.js --fixture; else node --test test/bibi-ai-pilot-regression.js; fi
   ' || fail "isolated pilot unavailable or failed; no outside-sandbox retry"
 
