@@ -57,9 +57,9 @@ test('price-includes presentation separates quote data, explicit inclusion and p
  const input={destination:{name:'Abu Dhabi'},client:{travelDates:'21.11.2026 - 29.11.2026',travelers:'2 възрастни и 2 деца'},pricing:{currency:'EUR'},flight:{airline:'QA AIR',route:'SOF-AUH',baggage:'Not specified'},hotelOptions:[{id:'a',name:'QA HOTEL',room:'QA ROOM',price:100,images:['https://example.test/a.jpg'],occupancy:{adults:2,children:2,rooms:1,confirmed:false}}],transfer:{route:'AUH → QA HOTEL',included:false},warnings:['[WARNING] Не е потвърдено изхранването.']};
  const before=JSON.stringify(input),html=renderPrintProposal(input,{selectedHotelId:'a'});
  assert(html.includes('ЦЕНАТА ВКЛЮЧВА'));assert(!html.includes('Какво съдържа офертата'));assert(!html.includes('data-service-state="included"'));assert(html.includes('data-service-state="quoted"'));assert(html.includes('data-service-state="pending"'));
- const pending=html.slice(html.indexOf('data-service-state="pending"'),html.indexOf('gt63-luxury-service-photo'));for(const text of ['Хотелска заетост','непотвърдена заетост','Изхранване','Багаж','Трансфер'])assert(pending.includes(text),text);
+ const pending=html.slice(html.indexOf('data-service-state="pending"'),html.indexOf('gt63-luxury-service-photo'));for(const text of ['Хотелска заетост','непотвърдена заетост','Изхранване','Багаж','Външен трансфер'])assert(pending.includes(text),text);
  const explicit=structuredClone(input);explicit.transfer.included=true;explicit.hotelOptions[0].occupancy.confirmed=true;const yes=renderPrintProposal(explicit,{selectedHotelId:'a'}),start=yes.indexOf('data-service-state="included"'),end=yes.indexOf('data-service-state="pending"',start),included=yes.slice(start,end);
- assert(included.includes('Трансфер'));assert(included.includes('AUH → QA HOTEL'));assert(!included.includes('Хранене за потвърждение'));assert(!included.includes('Багажът подлежи на потвърждение'));assert.equal(JSON.stringify(input),before);
+ assert(included.includes('Външен трансфер'));assert(included.includes('AUH → QA HOTEL'));assert(!included.includes('Хранене за потвърждение'));assert(!included.includes('Багажът подлежи на потвърждение'));assert.equal(JSON.stringify(input),before);
 });
 
 test('final price, all warning severities and manual next action retain offer-versus-booking distinction',()=>{

@@ -282,23 +282,16 @@
   }
 
   function transferSummary(input = {}) {
-    const transfer = input.transfer || {};
-    if (!(transfer.included || transfer.price > 0 || transfer.type || transfer.status || transfer.route || transfer.description)) return "";
-    const route = text(transfer.route || transfer.description, "Летище → място за настаняване → летище");
-    const status = text(transfer.status || transfer.type || "За потвърждение");
-    return localize(viewModelApi.serviceSafeTransferSummary(route, status, transfer));
+    return localize(viewModelApi.packageTransport(input).externalTransfer?.value || "");
   }
 
-  function transferBlock(input = {}) {
-    const summary = transferSummary(input);
-    if (!summary) return "";
-    const parts = summary.split(". ");
-    return editorialSection(
-      "gt63-print-transfer",
-      "Трансфер",
-      parts[0],
-      `<p>${escapeHtml(parts.slice(1).join(". ") || "За потвърждение")}</p>`
-    );
+  function comparisonTransportBlock(input = {}) {
+    const { flightIncluded, externalTransfer } = viewModelApi.packageTransport(input);
+    if (!flightIncluded && !externalTransfer) return "";
+    return editorialSection("gt63-print-transfer", "", "Услуги в офертата", `
+      ${flightIncluded ? "<p>Самолетни билети — включени в офертната цена</p>" : ""}
+      ${externalTransfer ? `<p><strong>${escapeHtml(externalTransfer.label)}</strong> · ${escapeHtml(localize(externalTransfer.value))}</p>` : ""}
+    `);
   }
 
   function hasMeaningfulFlight(input = {}) {
@@ -439,7 +432,8 @@
   }
 
   function includedServicesBlock(viewModel, input = {}) {
-    const hotel = viewModel.selectedHotel || {}, flight = input.flight || {}, transfer = input.transfer || {};
+    const hotel = viewModel.selectedHotel || {}, flight = input.flight || {};
+    const { flightIncluded, externalTransfer } = viewModelApi.packageTransport(input);
     const quoted = [], included = [], pending = [];
     if (hotel.name) quoted.push({ icon: "room", label: "Настаняване", value: hotel.name, detail: hotel.room || hotel.roomType || "Стая за потвърждение" });
     (hotel.occupancy?.confirmed === true ? quoted : pending).push({ icon: "guests", label: "Хотелска заетост", value: viewModelApi.hotelOccupancyLabel(hotel.occupancy) });
@@ -463,13 +457,15 @@
       }
     }
     if (hasMeaningfulFlight(input)) (baggageLabel(flight.baggage) === "Багажът подлежи на потвърждение" || detailNeedsConfirmation(flight.baggage) ? pending : quoted).push({ icon: "info", label: "Багаж", value: baggageLabel(flight.baggage) });
-    if (transfer.included || transfer.price > 0 || transfer.type || transfer.status || transfer.route || transfer.description) {
-      (transfer.included === true ? included : pending).push({ icon: "location", label: "Трансфер", value: transferSummary(input) });
+    if (flightIncluded) quoted.push({ icon: "check", label: "Самолетни билети", value: "Включени в офертната цена" });
+    if (externalTransfer) {
+      const group = { quoted, included, pending }[externalTransfer.state];
+      group.push({ icon: "location", label: externalTransfer.label, value: externalTransfer.value });
     }
     const group = (items, state, heading) => items.length ? `<div class="gt63-service-group${items.length === 1 ? " is-single" : items.length === 3 ? " is-three" : ""}" data-service-state="${state}">${heading ? `<h3>${escapeHtml(heading)}</h3>` : ""}<div class="gt63-print-service-grid">${items.map(item => `<article class="gt63-print-service-card">${luxuryIcon(item.icon)}<div><p>${escapeHtml(item.label)}</p><strong>${escapeHtml(localize(item.value))}</strong>${item.detail ? `<small>${escapeHtml(localize(item.detail))}</small>` : ""}<span>${state === "included" ? "Изрично посочено като включено" : state === "pending" ? "За потвърждение преди резервация" : "Данни за избрания вариант"}</span></div></article>`).join("")}</div></div>` : "";
     const images = imageUrls(hotel, 3), photo = images[1] || images[0];
     return editorialSection("gt63-print-included-services gt63-luxury-services", "Вашият избран вариант", "ЦЕНАТА ВКЛЮЧВА", `
-      <p class="gt63-service-explanation">Компонентите са данни от предложението. Непотвърдените услуги не са обозначени като включени.</p>
+      <p class="gt63-service-explanation">Включването в офертната цена не означава потвърдена резервация.</p>
       ${group(quoted, "quoted", "Компоненти на предложението")}
       ${group(included, "included", "Посочено като включено")}
       ${group(pending, "pending", "Условия за потвърждение")}
@@ -567,7 +563,7 @@
       { label: "Изхранване", value: viewModel.selectedMealPlan },
       { label: "Полети", value: input.flight?.airline || input.flight?.route },
       { label: "Багаж", value: baggageLabel(input.flight?.baggage) },
-      { label: "Трансфер", value: transferSummary(input) }
+      { label: "Външен трансфер", value: transferSummary(input) }
     ].filter(item => nonEmpty(item.value));
     services.push(...materialConditions(input, options).map(item=>({
       label:item.level === "info" ? "Информация" : item.level === "blocking" ? "Съществено условие" : "Условие на предложението",
@@ -596,6 +592,7 @@
     const rows = viewModel.hotelOptions.map((hotel, index) => {
       const payload = viewModelApi.selectedOptionPayload(hotel, index, viewModel.currency, viewModel.input);
       const selected = index === viewModel.selectedHotelIndex;
+      const hotelTransfer = viewModelApi.hotelBookingFacts(hotel).find(([label]) => label === "Хотелски трансфер");
       const hotelConditions = conditions.filter(item=>item.hotelId === viewModelApi.hotelIdentity(hotel,index));
       return `
         <tr${selected ? " class=\"selected\"" : ""}>
@@ -606,7 +603,9 @@
           <td>${escapeHtml(payload.mealPlan)}</td>
           <td>${escapeHtml(printPrice(payload.priceDisplay))}</td>
         </tr>
-        ${hotelConditions.length ? `<tr><td colspan="6"><strong>${escapeHtml(hotel.name || payload.label)}</strong>${conditionList(hotelConditions)}</td></tr>` : ""}
+        ${hotelTransfer || hotelConditions.length ? `<tr><td colspan="6"><strong>${escapeHtml(hotel.name || payload.label)}</strong>
+          ${hotelTransfer ? `<div>${escapeHtml(hotelTransfer.join(" — "))}</div>` : ""}
+          ${hotelConditions.length ? conditionList(hotelConditions) : ""}</td></tr>` : ""}
       `;
     }).join("");
     return editorialSection("gt63-print-comparison", "Сравнение", "Варианти за настаняване", `
@@ -745,7 +744,7 @@
       recommendationBlock(viewModel),
       comparisonTable(viewModel, input, options),
       flightBlock(input),
-      transferBlock(input)
+      comparisonTransportBlock(input)
     ].filter(Boolean).join("");
 
     return `
