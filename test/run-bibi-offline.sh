@@ -2,6 +2,8 @@
 # Bibi pilot: fail-closed, offline, disposable Linux execution.
 set -euo pipefail
 umask 077
+mode=0
+if [[ $# -eq 1 && "$1" == "--unknown-meal" ]]; then mode=1; elif [[ $# -ne 0 ]]; then exit 2; fi
 fail() { printf 'BIBI BLOCKED: %s\n' "$*" >&2; exit 1; }
 command -v bwrap >/dev/null || fail "bubblewrap is required"
 command -v git >/dev/null || fail "git is required"
@@ -38,7 +40,7 @@ timeout 180s bwrap --unshare-all --die-with-parent --new-session \
   --ro-bind "$work" /work --ro-bind "$repo/node_modules" /work/node_modules \
   --chdir /work --clearenv \
   --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv HOME /tmp \
-  --setenv TMPDIR /tmp --setenv NODE_ENV test \
+  --setenv TMPDIR /tmp --setenv NODE_ENV test --setenv BIBI_UNKNOWN_MEAL "$mode" \
   --setenv PUPPETEER_EXECUTABLE_PATH "$browser" \
   --setenv REGRESSION_LIBRARY_DIR /tmp/regression-library \
   --setenv GEMINI_INTAKE_TEST_DIR /tmp/gemini-intake-test \
