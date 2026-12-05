@@ -107,6 +107,9 @@ test(work || "saved hotel controls produce three distinct PDFs without editing t
         ...offer, id: `QA-ROUND-${index}`, hotelPrice: fixture.price,
         hotels: offer.hotels.map((hotel, i) => ({ ...hotel, selected: i === index }))
       });
+      // Seeding the DB skips POST /api/offers, which normally sets ownership after normalization.
+      normalized.agencyId = offer.agencyId;
+      normalized.createdBy = offer.createdBy;
       normalized.proposalInput = buildLegacyOfferPrintInput(normalized);
       normalized.proposalTemplate = normalized.proposalInput.proposalTemplate;
       return normalized;
@@ -130,6 +133,19 @@ test(work || "saved hotel controls produce three distinct PDFs without editing t
     const payload = Buffer.from(JSON.stringify({ userId, exp: Date.now() + 120000 })).toString("base64url");
     return `${payload}.${createHmac("sha256", secret).update(payload).digest("base64url")}`;
   };
+  if (halfCent) {
+    const expected = roundingCases.map((_, index) => ({
+      id: `QA-ROUND-${index}`, agencyId: offer.agencyId, createdBy: offer.createdBy, status: "draft"
+    }));
+    const stored = before.offers.map(({ id, agencyId, createdBy, status }) => ({ id, agencyId, createdBy, status }));
+    assert.deepEqual(stored, expected);
+    const response = await fetch(`${origin}/api/offers`, { headers: { Cookie: `aya_session=${session("QA")}` } });
+    assert.equal(response.status, 200, "Authenticated synthetic Admin offer list");
+    const { offers: listed } = await response.json();
+    const listedIds = listed.map(({ id }) => id).sort();
+    console.log(JSON.stringify({ stored, adminListStatus: response.status, listedIds }));
+    assert.deepEqual(listedIds, expected.map(({ id }) => id).sort());
+  }
   const detail = `${origin}/api/offers/${offer.id}?selectedPdfOptions=1`;
   if (!work) {
     assert.equal((await fetch(detail)).status, 401);
@@ -149,6 +165,10 @@ test(work || "saved hotel controls produce three distinct PDFs without editing t
   await page.goto(origin + "/admin");
   await waitForPreparedOffer(page, before);
   if (halfCent) {
+    const expectedIds = before.offers.map(({ id }) => id);
+    const foundIds = await page.evaluate(ids => ids.map(id => getOfferById(id)?.id ?? null), expectedIds);
+    console.log(JSON.stringify({ adminLookupIds: foundIds }));
+    assert.deepEqual(foundIds, expectedIds);
     const expected = roundingCases.map(row => row.expected.toFixed(2).replace(".", ",") + "EUR");
     const compact = value => value.replace(/\s/gu, "");
     const admin = [];
