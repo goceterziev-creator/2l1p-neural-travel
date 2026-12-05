@@ -4,6 +4,7 @@ const fs=require("node:fs");
 const os=require("node:os");
 const path=require("node:path");
 const http=require("node:http");
+const {execFileSync}=require("node:child_process");
 const assert=require("node:assert/strict");
 const operations=require("./bibi-v9-operations");
 const home=path.join(os.homedir(),"gt63-bibi");
@@ -45,17 +46,19 @@ function v7State(){
  try{
   const dir=path.join(home,"v7"),status=JSON.parse(fs.readFileSync(path.join(dir,"status.json"),"utf8"));
   assert.match(status.day,/^\d{4}-\d{2}-\d{2}$/);
-  const age=Date.now()-Date.parse(status.timestamp);
   const daily=JSON.parse(fs.readFileSync(path.join(dir,"daily-"+status.day+".json"),"utf8"));
-  return {heartbeat:Number.isFinite(age)&&age>=0&&age<660000?"FRESH":"STALE",status,daily};
- }catch(e){return {heartbeat:"UNKNOWN",status:"V7 report unavailable"};}
+  return {status,daily};
+ }catch(e){return {status:"V7 report unavailable"};}
 }
-function v9State(v7){
+function v9State(observerCommit){
  const dir=path.join(home,"v7");
- let report="Няма достъпен V7 heartbeat с commit за опашката.";
+ let report;
+ let heartbeat="UNKNOWN";
  let notices=[];
  try {
-  if(v7.status?.commit) report=operations.reportText(operations.inspect(dir,v7.status.commit));
+  const state=operations.inspect(dir,observerCommit,operations.V7_WORKER_COMMIT);
+  heartbeat=state.heartbeat;
+  report=operations.reportText(state);
  } catch {
   report="Оперативните записи са недостъпни. Нужен е преглед.";
  }
@@ -64,7 +67,7 @@ function v9State(v7){
  } catch {
   notices=["Локалните известия са недостъпни. Нужен е преглед."];
  }
- return {report,notices};
+ return {report,notices,heartbeat};
 }
 function render(data,queue={task:"AYA-UNKNOWN-MEAL-HTML-PDF",status:"PENDING"},v7={heartbeat:"UNKNOWN"},v9={report:"",notices:[]}){
  const cards=data.map(d=>`<section><h2>${esc(d.name)}</h2><small>${esc(d.commit)}</small>${d.error?`<p class="warn">${esc(d.error)}</p>`:`<div class="metrics"><span>PASS <b>${d.passed}/${d.total}</b></span><span>FAIL <b>${d.failed}</b></span><span>BLOCKED <b>${d.blocked}</b></span><span>Оставащи <b>${d.remaining}</b></span></div><p>${d.remaining===0?"Каталогът е изчерпан":"Има непроверени сценарии; необходимо е разрешено изпълнение."}</p><details><summary>Доказателства</summary><pre>${esc(JSON.stringify(d.rows,null,2))}</pre></details>`}</section>`).join("");
@@ -84,10 +87,12 @@ if(require.main===module && process.argv[2]==="--self-test"&&process.argv.length
 module.exports={render};
 if(require.main===module){
 assert.equal(process.argv.length,2,"No arbitrary arguments");
+const observerCommit=execFileSync("git",["rev-parse","HEAD"],{cwd:__dirname,encoding:"utf8"}).trim();
 const server=http.createServer((req,res)=>{
  if(req.method!=="GET"||req.url!=="/"){res.writeHead(404);res.end();return;}
- const v7=v7State();
- const body=render(collect(),queueState(),v7,v9State(v7));res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"});res.end(body);
+ const v9=v9State(observerCommit);
+ const v7={...v7State(),heartbeat:v9.heartbeat};
+ const body=render(collect(),queueState(),v7,v9);res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"});res.end(body);
 });
 server.on("error",e=>{console.error("BIBI V6 BLOCKED:",e.message);process.exitCode=1;});
 server.listen(8765,"127.0.0.1",()=>console.log("BIBI V6: http://127.0.0.1:8765/ (local read-only dashboard; Ctrl+C to stop)"));

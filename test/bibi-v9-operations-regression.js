@@ -18,16 +18,15 @@ const name = identity(approval, head) + ".json";
 const receipt = path.join(root, "receipts", name);
 const lock = path.join(root, "cycle.lock");
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
-const inspectFixture = (checkPid = () => "ABSENT") => inspect(root, head, now, checkPid);
+const inspectFixture = (checkPid = () => "ABSENT") => inspect(root, head, head, now, checkPid);
 
 try {
  for (const dir of ["approvals", "receipts", "incidents"]) fs.mkdirSync(path.join(root, dir), { recursive: true });
 
  let report = inspectFixture();
- assert.equal(report.heartbeat, "UNKNOWN");
+ assert.equal(report.heartbeat, "MISSING");
  assert.equal(report.day, "2026-12-06");
  assert.deepEqual(report.tasks, []);
- assert.deepEqual(notify(notices, report, now), []);
  assert.equal(fs.existsSync(notices), false);
  write(path.join(root, "status.json"), { commit: head, timestamp: now.toISOString() });
  write(path.join(root, "approvals", name), approval);

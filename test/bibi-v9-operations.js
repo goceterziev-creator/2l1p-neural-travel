@@ -7,6 +7,7 @@ const { execFileSync } = require("node:child_process");
 const { createHash, randomUUID } = require("node:crypto");
 const { identity, dayOf } = require("./bibi-v7-worker");
 
+const V7_WORKER_COMMIT = "0168562c98812d0b223594cacefd291c66850d17";
 const sha = /^[a-f0-9]{40}$/;
 const recordName = /^[a-f0-9]{64}\.json$/;
 const heartbeatLimitMs = 660000;
@@ -59,10 +60,12 @@ function lockStatus(root, now, checkPid) {
  }
 }
 
-function inspect(root, head, now = new Date(), checkPid = probe) {
- assert.match(head, sha);
+function inspect(root, observerCommit, workerCommit, now = new Date(), checkPid = probe) {
+ assert.match(observerCommit, sha);
+ assert.match(workerCommit, sha);
  const day = dayOf(now);
  const issues = new Map();
+ const rejectedApprovals = new Set();
  const issue = (key, message) => issues.set(key, message);
  function records(folder, validate) {
   const rows = new Map();
@@ -73,12 +76,19 @@ function inspect(root, head, now = new Date(), checkPid = probe) {
     validate(value, name);
     rows.set(name, value);
    } catch {
+    if (folder === "approvals") rejectedApprovals.add(digest("approval:" + name));
     issue(`invalid:${folder}:${name}`, `Невалиден запис в ${folder}. Нужен е преглед.`);
    }
   }
   return rows;
  }
- const approvals = records("approvals", (row, name) => assert.equal(identity(row, row.commit) + ".json", name));
+ const approvals = records("approvals", (row, name) => {
+  assert.equal(identity(row, row.commit) + ".json", name);
+  if (row.commit !== workerCommit) {
+   rejectedApprovals.add(digest("approval:" + name));
+   issue(`approval:other-commit:${workerCommit}:${name}`, "Одобрение за друг commit блокира V7 approval gate.");
+  }
+ });
  const receipts = records("receipts", (row, name) => {
   assert.equal(identity(row.approval, row.approval.commit) + ".json", name);
   assert.ok(["STARTED", "PASS", "BLOCKED"].includes(row.status));
@@ -90,22 +100,30 @@ function inspect(root, head, now = new Date(), checkPid = probe) {
  if (lock.state === "UNVERIFIED") {
   issue("lock:" + (lock.fingerprint ?? "unreadable"), "Собственикът на lock не може да се потвърди. Нужен е преглед.");
  }
- let heartbeat = "UNKNOWN";
+ let heartbeat;
  try {
   const status = json(path.join(root, "status.json"));
+  assert.match(status.commit, sha);
+  assert.equal(typeof status.timestamp, "string");
   const age = now - Date.parse(status.timestamp);
   assert.ok(Number.isFinite(age) && age >= 0);
-  heartbeat = status.commit !== head ? "OTHER_COMMIT" : age >= heartbeatLimitMs ? "STALE" : "FRESH";
+  heartbeat = status.commit !== workerCommit ? "OTHER_COMMIT" : age >= heartbeatLimitMs ? "STALE" : "FRESH";
+  if (heartbeat === "OTHER_COMMIT") {
+   issue(`heartbeat:other-commit:${workerCommit}:${status.commit}`, "Heartbeat е от commit, различен от фиксирания V7 commit.");
+  }
   if (heartbeat === "STALE") issue("heartbeat:" + status.timestamp, "Worker не е обновил heartbeat навреме.");
  } catch (error) {
-  if (error.code !== "ENOENT") issue("heartbeat:invalid", "Heartbeat записът е невалиден или недостъпен.");
+  heartbeat = error.code === "ENOENT" ? "MISSING" : "INVALID";
+  issue(`heartbeat:${heartbeat}:${workerCommit}`, heartbeat === "MISSING"
+   ? "Липсва V7 heartbeat."
+   : "Heartbeat записът е невалиден или недостъпен.");
  }
  const incidents = records("incidents", (row, name) => {
   assert.equal(row.key + ".json", name);
   assert.ok(["OPEN", "RESOLVED"].includes(row.state) && typeof row.firstSeen === "string");
  });
  for (const [name, incident] of incidents) {
-  if (incident.state !== "OPEN") continue;
+  if (incident.state !== "OPEN" || rejectedApprovals.has(incident.key)) continue;
   const receipt = receipts.get(name);
   if (receipt && ["STARTED", "BLOCKED"].includes(receipt.status)) continue;
   issue(`incident:${name}:${incident.firstSeen}`, "Отворен инцидент в журнала на V7.");
@@ -126,16 +144,17 @@ function inspect(root, head, now = new Date(), checkPid = probe) {
     durationMs: row.status !== "STARTED" && finished >= started ? finished - started : null
    };
   });
- const queue = [...approvals].filter(([, row]) => row.commit === head).map(([name, row]) => ({
-  task: row.task, status: receipts.get(name)?.status ?? (issues.size || lock.state !== "NONE" ? "HELD" : "PENDING")
+ const queue = [...approvals].filter(([, row]) => row.commit === workerCommit).map(([name, row]) => ({
+  task: row.task, status: receipts.get(name)?.status ?? (heartbeat !== "FRESH" || issues.size || lock.state !== "NONE" ? "HELD" : "PENDING")
  }));
- return { day, head, heartbeat, lock: lock.state, tasks, queue, issues };
+ return { day, observerCommit, workerCommit, heartbeat, lock: lock.state, tasks, queue, issues };
 }
 
 function reportText(report) {
  const lines = [
   `Дневен отчет · ${report.day} · Europe/Sofia`,
-  `Commit на опашката · ${report.head}`,
+  `Commit на V9 наблюдателя · ${report.observerCommit}`,
+  `Фиксиран V7 commit на опашката · ${report.workerCommit}`,
   `Heartbeat · ${report.heartbeat} | Lock · ${report.lock}`,
   "Започнати задачи за деня"
  ];
@@ -194,7 +213,7 @@ function main() {
  assert.equal(git("rev-parse", "HEAD"), head);
  assert.equal(git("status", "--porcelain", "--untracked-files=no"), "");
  const home = path.join(os.homedir(), "gt63-bibi");
- const report = inspect(path.join(home, "v7"), head);
+ const report = inspect(path.join(home, "v7"), head, V7_WORKER_COMMIT);
  console.log(reportText(report));
  if (process.argv[3] === "--notify") {
   for (const message of notify(path.join(home, "v9", "notices"), report)) console.error("Нов локален сигнал · " + message);
@@ -211,4 +230,4 @@ if (require.main === module) {
  }
 }
 
-module.exports = { inspect, reportText, notify, readNotices };
+module.exports = { V7_WORKER_COMMIT, inspect, reportText, notify, readNotices };
